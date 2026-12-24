@@ -20,7 +20,7 @@ let screen = 'home', workDate, routineDay, month, message = '', lastStamp = 0;
 const drafts = {};
 
 const today = () => V3.iso(new Date());
-let foodDate;
+let foodDate, openedOn, mealDraft = {};
 const rows = tab => V3.live(data[tab]);
 const find = (tab, id) => rows(tab).find(r => r.id === id);
 const target = () => Number(find('Settings', 'target')?.value || 6);
@@ -155,8 +155,10 @@ function verdict(date, day, id, type, range, step) {
   if (settled && V3.isBest(V3.sessions(data.Sets, id, date), current, type)) text = 'New best';
   const main = fieldsFor(type)[0];
   const sum = (sets, f) => sets.reduce((t, s) => t + (Number(s[f]) || 0), 0);
-  const top = sets => Math.max(...sets.map(s => Number(s[main]) || 0));
-  const reps = sum(current.slice(0, prev.length), 'reps') - sum(prev.slice(0, current.length), 'reps');
+  const top = sets => (main === 'assistance' ? Math.min : Math.max)(...sets.map(s => Number(s[main]) || 0));
+  const n = Math.min(prev.length, current.length);
+  const counted = sets => sum(sets.slice(0, n).filter(s => main !== 'weight' || Number(s.weight) === top(prev)), 'reps');
+  const reps = counted(current) - counted(prev);
   const signed = n => `${n > 0 ? '+' : ''}${Math.round(n * 10) / 10}`;
   let change;
   if (main === 'weight' || main === 'assistance') change = top(current) !== top(prev) ? `${signed(top(current) - top(prev))} ${unit[main]}` : reps ? `${signed(reps)} reps at ${top(prev)} kg` : '';
@@ -203,6 +205,9 @@ async function tick(ex, pick, numbers, fields) {
 }
 
 async function untick(id) {
+  const old = find('Sets', id);
+  local.drafts[id] = Object.fromEntries(['weight', 'reps', 'seconds', 'assistance', 'steps', 'minutes'].filter(f => old[f]).map(f => [f, old[f]]));
+  await put('local', local);
   await save('Sets', id, { deleted: '1' });
   const d = find('Days', workDate);
   if (!worked(workDate) && d?.status_source === 'auto') await markDay({ status: '', status_source: '' });
@@ -289,6 +294,7 @@ const round1 = n => String(Math.round(n * 10) / 10);
 
 function openDiet(date) {
   foodDate = date;
+  openedOn = today();
   screen = 'diet';
   render();
   scrollTo(0, 0);
@@ -468,8 +474,9 @@ const screens = {
     const meals = rows('Meals').filter(m => m.date === foodDate);
     const closed = find('FoodDays', foodDate)?.done === '1';
     const input = (type, placeholder, extra) => h('input', { inputmode: type, placeholder, 'aria-label': placeholder, maxlength: '100', ...extra });
-    const name = input('text', 'Meal, e.g. dal'), qty = input('decimal', 'Quantity', { value: '1' }), per = input('text', 'Unit, e.g. roti');
-    const kcal = input('decimal', 'Total kcal'), protein = input('decimal', 'Total protein, g');
+    const kept = (id, type, placeholder, first = '') => input(type, placeholder, { value: mealDraft[id] ?? first, oninput: e => { mealDraft[id] = e.target.value; } });
+    const name = kept('name', 'text', 'Meal, e.g. dal'), qty = kept('qty', 'decimal', 'Quantity', '1'), per = kept('unit', 'text', 'Unit, e.g. roti');
+    const kcal = kept('kcal', 'decimal', 'Total kcal'), protein = kept('protein', 'decimal', 'Total protein, g');
     const keep = h('input', { type: 'checkbox', checked: true });
     const number = field => Number(field.value.trim().replace(',', '.'));
     const form = h('form', { class: 'card', onsubmit: async e => {
@@ -481,6 +488,7 @@ const screens = {
         await save('SavedMeals', old?.id || crypto.randomUUID(), { name: meal, portion: per.value.trim(), kcal: round1(k / n), protein_g: round1(p / n) });
       }
       document.activeElement.blur();
+      mealDraft = {};
       form.reset();
       await addMeal(meal, n, per.value.trim(), k, p);
     } }, h('h2', null, 'New meal'), name, h('div', { class: 'row' }, qty, per), h('div', { class: 'row' }, kcal, protein),
@@ -604,7 +612,11 @@ function render() {
 }
 
 addEventListener('online', sync);
-document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && sync());
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (screen === 'diet' && openedOn !== today()) openDiet(today());
+  sync();
+});
 if (navigator.serviceWorker) {
   const had = navigator.serviceWorker.controller;
   navigator.serviceWorker.register('sw.js').then(r => document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && r.update().catch(() => {})));
