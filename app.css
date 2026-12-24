@@ -78,7 +78,8 @@ details.card>summary{min-height:32px}
 summary{position:relative;padding-right:24px}summary::after{content:'›';position:absolute;right:6px;top:50%;transform:translateY(-50%);font-size:20px}details[open]>summary::after{transform:translateY(-50%) rotate(90deg)}
 details:not(.card)>summary{padding:0 4px}
 details>form{margin-top:8px}
-.finished{border:1px solid var(--visit);scroll-margin:80px 0 96px}
+.finished{border:1px solid var(--visit)}
+.card{scroll-margin:80px 0 160px}
 button.line{display:flex;flex-direction:column;align-items:flex-start;padding:8px 12px;text-align:left}
 button.line[aria-pressed=true]{background:var(--card);color:var(--text);border-color:var(--volt)}
 .stats.two{grid-template-columns:1fr 1fr}
@@ -89,3 +90,11 @@ input[type=date]{-webkit-appearance:none;appearance:none;display:block;min-width
 input[type=date]::-webkit-date-and-time-value{text-align:left;min-height:1.4em;margin:10px 0}
 input[type=checkbox]{accent-color:var(--volt)}
 .legend i.blank{border:1px dashed var(--line);background:none}
+#rest{position:fixed;left:16px;right:16px;bottom:calc(76px + env(safe-area-inset-bottom));display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--volt);border-radius:14px;padding:6px 6px 6px 14px;font-variant-numeric:tabular-nums}
+#rest strong:not(:empty){flex:1}
+body.timing{padding-bottom:calc(148px + env(safe-area-inset-bottom))}
+body.timing #toast{bottom:calc(140px + env(safe-area-inset-bottom))}
+.tip{display:block;margin-top:2px}
+.last{font-size:14px;font-weight:700}
+.superset{border-left:3px solid var(--volt);padding-left:8px;display:flex;flex-direction:column;gap:8px}
+details form{display:flex;flex-direction:column;gap:10px}

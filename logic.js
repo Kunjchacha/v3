@@ -4,7 +4,7 @@ var V3 = (function () {
   const TABS = {
     Settings: ['value'],
     Memberships: ['end', 'fee'],
-    Routine: ['day', 'exercise_id', 'order', 'name', 'sets', 'reps_range', 'field_type', 'step', 'optional', 'swap'],
+    Routine: ['day', 'exercise_id', 'order', 'name', 'sets', 'reps_range', 'field_type', 'step', 'optional', 'swap', 'rest', 'tip', 'superset'],
     Days: ['date', 'status', 'status_source', 'off_gym', 'note'],
     Sets: ['date', 'routine_day', 'exercise_id', 'set', 'weight', 'reps', 'seconds', 'assistance', 'steps', 'minutes'],
     Weight: ['date', 'kg'],
@@ -16,6 +16,59 @@ var V3 = (function () {
   const STATUSES = ['Attended', 'Lazy', 'Not Well', 'Out of Town', 'Gym Closed - Holiday', 'Weekly Off'];
   const EXCUSED = ['Not Well', 'Out of Town', 'Gym Closed - Holiday'];
   const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+  // One form cue per exercise, used unless the routine row has its own tip.
+  const TIPS = {
+    'incline-dumbbell-press': 'Shoulder blades back and down; lower to the upper chest.',
+    'flat-dumbbell-press': 'Feet planted, wrists over elbows, lower with control.',
+    'machine-chest-press': 'Set the seat so the handles line up with mid-chest.',
+    'lat-pulldown': 'Pull your elbows down to your ribs without leaning far back.',
+    'alternate-grip-lat-pulldown': 'Chest up; start the pull from the shoulder blades.',
+    'seated-cable-row': 'Sit tall and squeeze the shoulder blades before the arms finish.',
+    'chest-supported-dumbbell-row': 'Keep your chest on the pad and lead with the elbows.',
+    'single-arm-dumbbell-row': 'Flat back; pull the weight towards your hip.',
+    'machine-shoulder-press': 'Back against the pad, ribs down, no shrugging.',
+    'seated-shoulder-press': 'Brace your core and press up without arching your back.',
+    'dumbbell-lateral-raise': 'Lead with the elbows and stop at shoulder height.',
+    'rear-delt-fly': 'Soft elbows; open wide without swinging.',
+    'face-pull': 'Pull towards your eyebrows with elbows high.',
+    'pec-deck-fly': 'Slight bend in the elbows; squeeze, then return slowly.',
+    'cable-chest-fly': 'Hug a wide tree; let the chest do the work.',
+    'rope-triceps-pushdown': 'Elbows pinned to your sides; spread the rope at the bottom.',
+    'overhead-triceps-extension': 'Keep elbows pointing forward and stretch fully.',
+    'dumbbell-biceps-curl': 'Elbows still; lower more slowly than you lift.',
+    'hammer-curl': 'Palms face each other; no swinging.',
+    'ez-bar-curl': 'Stand tall and keep your elbows by your sides.',
+    'incline-dumbbell-curl': 'Let the arms hang fully before each curl.',
+    'assisted-pull-up': 'Start from straight arms and drive the elbows down.',
+    'leg-press': 'Push through the whole foot; do not lock your knees.',
+    'goblet-squat': 'Weight at the chest, knees track over toes.',
+    'walking-lunge': 'Long step, front foot flat, back knee towards the floor.',
+    'reverse-lunge': 'Step back softly and push up through the front heel.',
+    'leg-extension': 'Pause at the top and lower with control.',
+    'seated-leg-curl': 'Hips stay in the seat; curl all the way under.',
+    'leg-curl': 'Keep your hips down and avoid jerking the weight.',
+    'romanian-deadlift': 'Push your hips back with a flat back; bar close to the legs.',
+    'hip-thrust': 'Chin tucked; finish with hips level, not over-arched.',
+    'standing-calf-raise': 'Full stretch at the bottom, pause at the top.',
+    'seated-calf-raise': 'Slow reps through the full range; no bouncing.',
+    'hanging-leg-raise': 'Curl the pelvis up and stop the swing.',
+    'hanging-knee-raise': 'Bring knees up by curling the pelvis, not by swinging.',
+    'cable-crunch': 'Curl ribs to hips; the hips stay still.',
+    'low-plank': 'Squeeze glutes and keep a straight line; breathe.',
+    'mobility-and-stretching': 'Move gently and breathe out into each stretch.',
+    'steps': 'A brisk, steady pace counts; spread it through the day.',
+    'hard-run': 'Warm up first and ease down afterwards.',
+  };
+
+  // "40 kg × 10, 10, 8" for one session's sets.
+  function summary(sets, type) {
+    const load = type.startsWith('assistance') ? 'assistance' : type.startsWith('weight') ? 'weight' : null;
+    if (!load) return `${sets.map(s => s[type]).join(', ')} ${type}`;
+    const unit = load === 'weight' ? 'kg' : 'kg assist';
+    return sets.every(s => s[load] === sets[0][load]) ? `${sets[0][load]} ${unit} × ${sets.map(s => s.reps).join(', ')}`
+      : sets.map(s => `${s[load]} ${unit} × ${s.reps}`).join(', ');
+  }
 
   const pad = n => String(n).padStart(2, '0');
   const iso = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -169,6 +222,6 @@ var V3 = (function () {
     return { done, rejected };
   }
 
-  return { SCHEMA, TABS, STATUSES, DAYS, iso, parse, addDays, dayName, monday, slug, live, isVisit, week, streak, cost, compare, isBest, sessions, strength, weightAverage, foodTotals, foodAverage, marks, key, merge, settle };
+  return { SCHEMA, TABS, TIPS, summary, STATUSES, DAYS, iso, parse, addDays, dayName, monday, slug, live, isVisit, week, streak, cost, compare, isBest, sessions, strength, weightAverage, foodTotals, foodAverage, marks, key, merge, settle };
 })();
 if (typeof module !== 'undefined') module.exports = V3;

@@ -93,7 +93,13 @@ const days = books.Days.cells;
 days.push(['', String(Date.now())]);
 assert.ok(post([]).data.Days.every(d => d.id));
 // a column added in a newer version appears by itself, and its values are kept
-books.Routine.cells[0].pop(); // drop the last header
-post([{ tab: 'Routine', row: { id: 'Mon|x', updatedAt: String(Date.now()), swap: 'Cable row' } }]);
-assert.strictEqual(post([]).data.Routine.find(r => r.id === 'Mon|x').swap, 'Cable row');
+books.Routine.cells[0].pop(); // drop the last header (superset)
+assert.ok(!books.Routine.cells[0].includes('superset'));
+post([{ tab: 'Routine', row: { id: 'Mon|x', updatedAt: String(Date.now()), superset: '1' } }]);
+assert.strictEqual(post([]).data.Routine.find(r => r.id === 'Mon|x').superset, '1');
+assert.strictEqual(V3.summary([set(40, 10), set(40, 8)], W), '40 kg × 10, 8');
+assert.strictEqual(V3.summary([set(40, 10), set(42.5, 8)], W), '40 kg × 10, 42.5 kg × 8');
+assert.strictEqual(V3.summary([{ seconds: '30' }, { seconds: '45' }], 'seconds'), '30, 45 seconds');
+// every seeded exercise and swap has a form tip
+post([]).data.Routine.filter(r => r.name).forEach(r => [r.name, r.swap].filter(Boolean).forEach(n => assert.ok(V3.TIPS[V3.slug(n)], `no tip for ${n}`)));
 console.log('all checks passed');

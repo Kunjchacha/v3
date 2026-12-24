@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-const VERSION = '5'; // same number as CACHE in sw.js
+const VERSION = '6'; // same number as CACHE in sw.js
 
 // ---- errors are kept (no entry contents) for the report in Settings
 let errors = [];
@@ -104,7 +104,7 @@ async function sync() {
 }
 
 // A redraw would close the keyboard or wipe a half-filled form.
-const typing = () => document.activeElement?.matches('input,select') ||
+const typing = () => document.activeElement?.matches('input,select') || !!document.querySelector('#main form[data-dirty]') ||
   [...document.querySelectorAll('#main input:not([type=checkbox]):not([type=file])')].some(i => i.value !== i.defaultValue);
 
 function status() {
@@ -221,6 +221,36 @@ async function markDay(fields) {
   await save('Days', workDate, { date: workDate, status: d?.status || '', status_source: d?.status_source || '', off_gym: d?.off_gym || '', ...fields });
 }
 
+const restSeconds = ex => (ex.rest === undefined || ex.rest === '' ? (ex.field_type === 'steps' || ex.field_type === 'minutes' ? 0 : 90) : Number(ex.rest));
+// The exercise to go to next when this one is paired with the one after it.
+function partner(ex) {
+  if (ex.superset !== '1') return null;
+  const list = exercises(ex.day).filter(e => !e.optional === !ex.optional);
+  const next = list[list.findIndex(e => e.id === ex.id) + 1];
+  return next && !handled(workDate, next) ? next : null;
+}
+
+// Counted from a saved end time, so it stays right after the screen locks.
+function drawRest() {
+  const r = local?.rest;
+  const left = r ? Math.ceil((r.until - Date.now()) / 1000) : 0;
+  const gone = !r || left < -120;
+  $('rest').hidden = gone;
+  document.body.classList.toggle('timing', !gone);
+  if (gone) { clearInterval(drawRest.timer); drawRest.timer = null; return; }
+  $('restLeft').textContent = left > 0 ? `Rest ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : '';
+  const over = left > 0 ? '' : 'Rest over. Next set.';
+  if ($('restOver').textContent !== over) { $('restOver').textContent = over; if (over) navigator.vibrate?.(200); }
+}
+async function setRest(rest) {
+  local.rest = rest;
+  if (rest && !drawRest.timer) drawRest.timer = setInterval(drawRest, 500);
+  drawRest();
+  await put('local', local);
+}
+$('restMore').onclick = () => setRest({ until: Math.max(Date.now(), local.rest.until) + 30000 });
+$('restSkip').onclick = () => setRest(null);
+
 async function tick(ex, pick, numbers, fields) {
   const wasDone = setsOn(workDate, ex.day, pick.id).length;
   const key = n => `${workDate}|${ex.day}|${pick.id}|${n}`;
@@ -239,9 +269,15 @@ async function tick(ex, pick, numbers, fields) {
   await put('local', local);
   if (!find('Days', workDate)?.status) await markDay({ status: 'Attended', status_source: 'auto' });
   if (wasDone < Number(ex.sets) && setsOn(workDate, ex.day, pick.id).length >= Number(ex.sets)) toast(`${pick.name}: ${verdict(workDate, ex.day, pick.id, ex.field_type, ex.reps_range, ex.step)}`);
+  const next = partner(ex);
+  const list = exercises(ex.day).filter(e => !e.optional === !ex.optional);
+  let first = list.findIndex(e => e.id === ex.id);
+  while (list[first - 1]?.superset === '1') first--;
+  const back = !next && list.slice(first, list.findIndex(e => e.id === ex.id)).find(e => !handled(workDate, e));
+  if (workDate === today() && !next && restSeconds(ex)) await setRest({ until: Date.now() + restSeconds(ex) * 1000 });
   render();
   // a finished card folds up: keep it in view so the next exercise is where the eye is
-  document.querySelector(`[data-id="${workDate}|${ex.id}"]`)?.scrollIntoView({ block: 'nearest' });
+  document.querySelector(`[data-id="${workDate}|${((numbers.length === 1 && (next || back)) || ex).id}"]`)?.scrollIntoView({ block: 'nearest' });
 }
 
 async function untick(id) {
@@ -259,19 +295,23 @@ function exerciseCard(ex) {
   const skipKey = `${workDate}|${ex.id}`;
   const done = setsOn(workDate, ex.day, pick.id);
   const last = V3.sessions(data.Sets, pick.id, workDate, ex.day).at(-1);
+  const tip = (pick.id === ex.exercise_id && ex.tip) || V3.TIPS[pick.id];
   const head = h('div', { class: 'row' },
     h('div', { class: 'grow' }, h('h2', null, pick.name),
-      h('small', null, `${ex.sets} × ${ex.reps_range}${type.includes('per leg') ? ' per leg' : ''}${ex.optional ? ' · optional' : ''}${type.startsWith('weight') && /dumbbell|lunge/i.test(pick.name) ? ' · per hand' : ''}`)),
+      h('small', null, `${ex.sets} × ${ex.reps_range}${type.includes('per leg') ? ' per leg' : ''}${ex.optional ? ' · optional' : ''}${type.startsWith('weight') && /dumbbell|lunge/i.test(pick.name) ? ' · per hand' : ''}`), tip ? h('small', { class: 'tip' }, tip) : null),
     ex.swap ? button('Swap', async () => { local.swap[skipKey] = pick.id === ex.exercise_id; await put('local', local); render(); }) : null,
     button(local.skip[skipKey] ? 'Unskip' : 'Skip', async () => { local.skip[skipKey] = !local.skip[skipKey]; await put('local', local); render(); }));
-  if (local.skip[skipKey]) return card(head, muted('Skipped today'));
+  if (local.skip[skipKey]) return h('div', { class: 'card', 'data-id': skipKey }, head, muted('Skipped today'));
 
   const lines = [];
   for (let n = 1; n <= Number(ex.sets); n++) {
     const id = `${workDate}|${ex.day}|${pick.id}|${n}`;
     const saved = find('Sets', id);
     const before = last?.[n - 1] || last?.at(-1) || find('Sets', `${workDate}|${ex.day}|${pick.id}|${n - 1}`);
-    const values = drafts[id] = Object.fromEntries(fields.map(f => [f, (saved ? saved[f] : local.drafts[id]?.[f] ?? before?.[f]) || '']));
+    // a load changed today wins over last time's for the sets below it
+    const above = find('Sets', `${workDate}|${ex.day}|${pick.id}|${n - 1}`);
+    const carried = f => (f === 'weight' || f === 'assistance') && above && above[f] !== last?.[n - 2]?.[f] ? above[f] : before?.[f];
+    const values = drafts[id] = Object.fromEntries(fields.map(f => [f, (saved ? saved[f] : local.drafts[id]?.[f] ?? carried(f)) || '']));
     lines.push(h('div', { class: saved || local.drafts[id] ? 'set' : 'set copied' },
       h('small', null, String(n)),
       fields.map(f => h('input', { inputmode: f === 'weight' || f === 'assistance' ? 'decimal' : 'numeric', value: values[f], placeholder: unit[f], 'aria-label': `${pick.name} set ${n} ${unit[f]}`,
@@ -287,11 +327,25 @@ function exerciseCard(ex) {
   }
   const missing = lines.map((_, i) => i + 1).filter(n => !find('Sets', `${workDate}|${ex.day}|${pick.id}|${n}`));
   const body = [
-    h('small', null, `${fields.map(f => unit[f]).join(' · ')}${last ? ` · last ${pretty(last[0].date)}` : ''}`),
+    last ? h('p', { class: 'last' }, `Last: ${V3.summary(last, type)} · ${pretty(last[0].date)}`) : null,
+    h('small', null, fields.map(f => unit[f]).join(' · ')),
     h('div', { class: 'sets' }, lines)];
-  if (missing.length) return card(head, ...body, button('Tick all sets', () => tick(ex, pick, missing, fields)));
+  if (missing.length) return h('div', { class: 'card', 'data-id': skipKey }, head, ...body, button('Tick all sets', () => tick(ex, pick, missing, fields)));
   return fold(`${workDate}|${ex.id}`, { class: 'card finished' },
     [h('strong', null, `✓ ${pick.name}`), h('small', null, `${done.length} sets done · ${verdict(workDate, ex.day, pick.id, type, ex.reps_range, ex.step)}`)], head, ...body);
+}
+
+// Cards for a list, with paired exercises boxed together.
+function cards(list) {
+  const out = [];
+  let group = [];
+  list.forEach((ex, i) => {
+    group.push(exerciseCard(ex));
+    if (ex.superset === '1' && i < list.length - 1) return;
+    out.push(group.length > 1 ? h('div', { class: 'superset' }, h('small', null, 'Superset: one set of each, then rest'), group) : group[0]);
+    group = [];
+  });
+  return out;
 }
 
 function weekLine() {
@@ -328,6 +382,50 @@ function openWorkout(date) {
   screen = 'workout';
   render();
   scrollTo(0, 0);
+}
+
+// ---- routine editor
+const TYPES = ['weight x reps', 'weight x reps per leg', 'assistance x reps', 'reps', 'seconds', 'steps', 'minutes'];
+let editDay, cameFrom = 'settings';
+function openRoutine(day) { if (screen !== 'routine') cameFrom = screen; editDay = day; screen = 'routine'; render(); scrollTo(0, 0); }
+
+async function move(list, i, by) {
+  const a = list[i], b = list[i + by];
+  await save('Routine', a.id, { order: b.order });
+  await save('Routine', b.id, { order: a.order });
+  render();
+}
+
+function exerciseForm(ex, i, list) {
+  const input = (key, extra) => h('input', { value: ex[key] || '', maxlength: '200', ...extra });
+  const field = (text, el) => h('label', { class: 'grow' }, text, el);
+  const tick = (text, on) => { const box = h('input', { type: 'checkbox', checked: on }); return [box, h('label', { class: 'row' }, box, text)]; };
+  const name = input('name'), sets = input('sets', { inputmode: 'numeric' }), reps = input('reps_range'), step = input('step', { inputmode: 'decimal' });
+  const rest = input('rest', { inputmode: 'numeric', placeholder: String(restSeconds({ ...ex, rest: '' })) }), swap = input('swap'), tip = input('tip', { placeholder: V3.TIPS[ex.exercise_id] || '' });
+  const type = h('select', null, TYPES.map(t => h('option', { value: t, selected: ex.field_type === t }, t)));
+  const [optional, optionalRow] = tick('Optional', ex.optional === '1');
+  const [paired, pairedRow] = tick('Superset with the next exercise', ex.superset === '1');
+  const value = el => el.value.trim();
+  return fold(`edit|${ex.id}`, { class: 'card' }, [h('strong', null, ex.name), h('small', null, `${ex.sets} × ${ex.reps_range}${ex.superset === '1' ? ' · superset' : ''}${ex.optional ? ' · optional' : ''}`)],
+    h('form', { oninput: e => { e.currentTarget.dataset.dirty = '1'; }, onsubmit: async e => {
+      e.preventDefault();
+      const n = Number(value(sets)), r = value(rest), s = value(step).replace(',', '.');
+      if (!value(name)) return toast('Give it a name');
+      if (!(Number.isInteger(n) && n >= 1 && n <= 10)) return toast('Sets: 1 to 10');
+      if (r && !(Number(r) >= 0 && Number(r) <= 600)) return toast('Rest: 0 to 600 seconds');
+      if (s && !(Number(s) >= 0)) return toast('Step: a number of kg');
+      delete e.currentTarget.dataset.dirty;
+      document.activeElement.blur();
+      await save('Routine', ex.id, { day: ex.day, exercise_id: ex.exercise_id, order: ex.order, name: value(name), sets: String(n), reps_range: value(reps), field_type: type.value,
+        step: s, rest: r, optional: optional.checked ? '1' : '', superset: paired.checked ? '1' : '', swap: value(swap), tip: value(tip) });
+      opened.delete(`edit|${ex.id}`);
+      render();
+      toast('Saved');
+    } },
+    field('Name', name), h('div', { class: 'row' }, field('Sets', sets), field('Reps or time', reps)), field('Logged as', type),
+    h('div', { class: 'row' }, field('Rest, seconds (0 = off)', rest), field('Weight step, kg', step)), field('Swap option', swap), field('Form tip', tip), optionalRow, pairedRow,
+    h('button', { class: 'primary' }, 'Save'),
+    h('div', { class: 'choices' }, button('Move up', () => move(list, i, -1), { disabled: i === 0 }), button('Move down', () => move(list, i, 1), { disabled: i === list.length - 1 }), button('Remove', () => remove('Routine', ex.id)))));
 }
 
 // ---- diet, content, charts, import
@@ -541,16 +639,39 @@ const screens = {
       main.length ? h('div', { class: 'progress' }, h('small', null, count === main.length ? 'All exercises done' : `${count} of ${main.length} exercises`), bar(count, main.length, 'Workout progress')) : muted('No exercises for this day'),
       resting(d) ? muted(`Marked ${d.status}. Ticking a set keeps that; change it under Day options.`) : null,
       muted(`${weekdayName(routineDay)} · ${main.length} exercises${list.length > main.length ? ` + ${list.length - main.length} optional` : ''}`),
-      ...main.map(exerciseCard),
-      list.length > main.length ? fold('optional', {}, `Optional exercises (${list.length - main.length})`, ...list.filter(e => e.optional).map(exerciseCard)) : null,
+      ...cards(main),
+      list.length > main.length ? fold('optional', {}, `Optional exercises (${list.length - main.length})`, ...cards(list.filter(e => e.optional))) : null,
       fold('options', { class: 'card' }, 'Day options: routine, status, off-gym',
         h('label', null, 'Routine', h('select', { onchange: e => { e.target.blur(); routineDay = e.target.value; render(); } },
           V3.DAYS.map(x => h('option', { value: x, selected: x === routineDay }, x === 'Sun' ? 'Sunday (rest)' : weekdayName(x))))),
         statusSelect(),
+        button('Edit this routine', () => openRoutine(routineDay)),
         button('Not at the gym (home or hotel)', async () => { await markDay({ off_gym: d?.off_gym === '1' ? '' : '1' }); render(); }, { 'aria-pressed': String(d?.off_gym === '1') })),
       workDate < today() ? card(h('div', { class: 'row' }, h('div', { class: 'grow' }, weightField(workDate)), button('Diet for this day', () => openDiet(workDate)))) : null,
       line ? card(h('small', null, 'This week'), h('p', null, line)) : null,
-      list.length ? button('Finish workout', async () => { local.finished[workDate] = true; await put('local', local); screen = 'summary'; render(); scrollTo(0, 0); }, { class: 'primary' }) : null,
+      list.length ? button('Finish workout', async () => { local.finished[workDate] = true; await setRest(null); screen = 'summary'; render(); scrollTo(0, 0); }, { class: 'primary' }) : null,
+    ]];
+  },
+
+  routine() {
+    const list = exercises(editDay);
+    const name = h('input', { placeholder: 'New exercise name', 'aria-label': 'New exercise name', maxlength: '100' });
+    return ['Edit routine', [
+      h('label', null, 'Day', h('select', { onchange: e => { e.target.blur(); openRoutine(e.target.value); } }, V3.DAYS.map(x => h('option', { value: x, selected: x === editDay }, weekdayName(x))))),
+      ...(list.length ? list.map(exerciseForm) : [muted('No exercises for this day')]),
+      h('form', { class: 'card', onsubmit: async e => {
+        e.preventDefault();
+        const text = name.value.trim(), slug = V3.slug(text), id = `${editDay}|${slug}`;
+        if (!slug) return toast('Write the exercise name');
+        if (find('Routine', id)) return toast('Already in this day');
+        const order = String(Math.max(0, ...rows('Routine').map(r => Number(r.order) || 0)) + 1);
+        name.value = name.defaultValue = '';
+        name.blur();
+        await save('Routine', id, { day: editDay, exercise_id: slug, order, name: text, sets: '3', reps_range: '8-12', field_type: TYPES[0], step: '2.5', rest: '', optional: '', superset: '', swap: '', tip: '' });
+        opened.add(`edit|${id}`);
+        render();
+      } }, h('h2', null, 'Add an exercise'), name, h('button', { class: 'primary' }, 'Add')),
+      muted('Renaming keeps that exercise’s history. To change to a different exercise, remove it and add the new one.'),
     ]];
   },
 
@@ -671,7 +792,7 @@ const screens = {
     // Full weeks only, so a part-week never drags the average down.
     const average4 = from => Array.from({ length: 4 }, (_, i) => V3.week(data.Days, V3.addDays(start, -7 * (from + i)), target()).visits).reduce((a, b) => a + b, 0) / 4;
     const tracked = firstDay ? Math.floor((V3.parse(start) - V3.parse(V3.monday(firstDay))) / 6048e5) - (V3.dayName(firstDay) === 'Mon' ? 0 : 1) : 0;
-    const names = new Map(rows('Routine').flatMap(r => [[r.exercise_id, r.name], ...(r.swap ? [[V3.slug(r.swap), r.swap]] : [])]));
+    const names = new Map(data.Routine.flatMap(r => [[r.exercise_id, r.name], ...(r.swap ? [[V3.slug(r.swap), r.swap]] : [])]));
     const lines = V3.strength(data.Sets);
     const recent = [...lines].sort((a, b) => b.points.at(-1).date.localeCompare(a.points.at(-1).date));
     const picked = lines.find(l => l.id === screens.exercise) || recent[0];
@@ -708,6 +829,7 @@ const screens = {
     const input = h('input', { inputmode: 'numeric', value: String(target()), 'aria-label': 'Weekly visit target' });
     const rejected = outbox.filter(c => c.rejected);
     return ['Settings', [
+      card(h('h2', null, 'Your routine'), muted('Exercises, sets, rest time, tips and supersets.'), button('Edit routine', () => openRoutine(V3.dayName(today())))),
       card(h('h2', null, 'Weekly visit target'), h('div', { class: 'row' }, h('div', { class: 'grow' }, input), button('Save', async () => {
         const n = Number(input.value);
         if (!(Number.isInteger(n) && n >= 1 && n <= 6)) return toast('Choose 1 to 6');
@@ -753,8 +875,9 @@ function render() {
   if (!setup) screen = 'setup';
   const [title, children] = screens[screen]();
   $('title').textContent = title;
-  const inner = ['workout', 'diet', 'content', 'summary'].includes(screen);
+  const inner = ['workout', 'diet', 'content', 'summary', 'routine'].includes(screen);
   $('back').hidden = !inner;
+  $('back').textContent = screen === 'routine' ? '‹ Back' : '‹ Home';
   $('main').replaceChildren(...children.filter(Boolean));
   $('tabs').hidden = screen === 'setup';
   $('tabs').replaceChildren(...[['home', 'Home'], ['calendar', 'Calendar'], ['dashboard', 'Dashboard'], ['settings', 'Settings']].map(([id, label]) =>
@@ -762,7 +885,7 @@ function render() {
   status();
 }
 
-$('back').onclick = () => { screen = 'home'; render(); scrollTo(0, 0); };
+$('back').onclick = () => { screen = screen === 'routine' ? cameFrom : 'home'; render(); scrollTo(0, 0); };
 addEventListener('online', sync);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
@@ -788,5 +911,6 @@ navigator.storage?.persist?.();
   }
   refresh();
   render();
+  if (local.rest) setRest(local.rest);
   sync();
 })();
