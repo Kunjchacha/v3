@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-const VERSION = '4'; // same number as CACHE in sw.js
+const VERSION = '5'; // same number as CACHE in sw.js
 
 // ---- errors are kept (no entry contents) for the report in Settings
 let errors = [];
