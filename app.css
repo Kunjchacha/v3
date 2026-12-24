@@ -17,6 +17,8 @@ button,input,select{font:inherit;font-size:16px;color:inherit;min-height:44px;bo
 button{touch-action:manipulation;user-select:none;-webkit-user-select:none;cursor:pointer;transition:transform .1s ease-out}
 button:active{transform:scale(.96)}
 input,select{width:100%;min-width:0}
+select{-webkit-appearance:none;appearance:none;height:44px;padding-right:32px}
+select{background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(-45deg,transparent 50%,var(--muted) 50%);background-position:right 18px center,right 12px center;background-size:6px 6px;background-repeat:no-repeat}
 .primary,[aria-pressed=true]{background:var(--volt);color:var(--bg);border-color:var(--volt);font-weight:700}
 label{display:flex;flex-direction:column;gap:4px;font-size:14px;color:var(--muted)}
 label input,label select{color:var(--text)}
@@ -31,7 +33,7 @@ label input,label select{color:var(--text)}
 .strip,.grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
 .strip button,.grid button{padding:4px 0;min-height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;border-radius:10px;font-variant-numeric:tabular-nums}
 .strip button[aria-current=date],.grid button[aria-current=date]{border:2px solid var(--text)}
-.visit{background:#3F5A0E}.miss{background:#6E2A2A}.excused{background:#2F4068}.off{background:#353B45}
+.visit{background:#55790F}.miss{background:#A23B3B}.excused{background:#3D5A99}.off{background:#4A515E}
 .marks{font-size:10px;letter-spacing:2px;min-height:14px}
 .sets{display:grid;gap:6px}
 .set{display:grid;grid-template-columns:22px repeat(var(--n),1fr) 52px;gap:6px;align-items:center}
@@ -47,7 +49,8 @@ label input,label select{color:var(--text)}
 .chart .dot{fill:var(--volt);stroke:var(--card);stroke-width:2}
 .heat{display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,14px);gap:3px;justify-content:start}
 .heat span{width:14px;border-radius:3px}
-:where(.heat span){background:#22262D}
+:where(.heat span){background:#2B3038}
+label.row{flex-direction:row;align-items:center}
 .done{text-decoration:line-through;color:var(--muted)}
 input[type=checkbox]{width:24px;min-height:24px}
 input[type=file]{padding:10px}

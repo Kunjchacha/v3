@@ -71,7 +71,9 @@ var V3 = (function () {
     if (type === 'reps' || type === 'seconds' || type === 'steps' || type === 'minutes') return sign(total(b, type) - total(a, type));
     if (type.startsWith('assistance')) {
       const x = Math.min(...a.map(s => num(s.assistance))), y = Math.min(...b.map(s => num(s.assistance)));
-      return x === y ? sign(total(b, 'reps') - total(a, 'reps')) : sign(x - y);
+      if (x === y) return sign(total(b, 'reps') - total(a, 'reps'));
+      if (y > x) return 'under';
+      return b.every(s => num(s.reps) >= low) ? 'better' : 'same';
     }
     const x = top(a, 'weight'), y = top(b, 'weight');
     if (x === y) {

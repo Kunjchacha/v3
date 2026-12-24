@@ -48,9 +48,8 @@ async function sync() {
   status();
   try {
     const changes = outbox.filter(c => !c.rejected).slice(0, 500);
-    if (changes.length === 500) again = true; // a long import goes in batches
     // text/plain keeps this a simple request: Apps Script cannot answer a CORS preflight
-    const res = await fetch(setup.url, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ secret: setup.secret, schema: V3.SCHEMA, changes }) });
+    const res = await fetch(setup.url, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ secret: setup.secret, schema: V3.SCHEMA, changes }), signal: AbortSignal.timeout?.(45000) });
     const reply = await res.json();
     if (!reply.ok) throw new Error(reply.error);
     const { done, rejected } = V3.settle(outbox, reply.results);
@@ -58,25 +57,33 @@ async function sync() {
       c.rejected = true;
       await run('outbox', 'readwrite', s => s.put(c, V3.key(c)));
     }
-    await run('outbox', 'readwrite', s => { done.forEach(k => s.delete(k)); });
-    outbox = outbox.filter(c => !done.includes(V3.key(c)));
+    // Checked and deleted in one transaction, so a save made meanwhile is never dropped.
+    const sent = new Map(changes.map(c => [V3.key(c), c.row.updatedAt]));
+    await run('outbox', 'readwrite', s => { done.forEach(k => { s.get(k).onsuccess = e => { if (e.target.result?.row.updatedAt === sent.get(k)) s.delete(k); }; }); });
+    outbox = outbox.filter(c => !(done.includes(V3.key(c)) && c.row.updatedAt === sent.get(V3.key(c))));
+    if (changes.length === 500) again = true; // a long import goes in batches
     snapshot = reply.data;
     await put('snapshot', snapshot);
     refresh();
     message = '';
   } catch (e) {
-    message = `Not saved yet (${e.message})`;
+    message = ['TypeError', 'TimeoutError', 'AbortError'].includes(e.name) ? 'offline' : `Not saved yet (${e.message})`;
   }
   busy = false;
   // Rebuilding the screen would close the keyboard, so wait if a field has focus.
-  if (document.activeElement?.matches('input,select')) status(); else render();
+  if (typing()) status(); else render();
   if (again) { again = false; sync(); }
 }
+
+// A redraw would close the keyboard or wipe a half-filled form.
+const typing = () => document.activeElement?.matches('input,select') ||
+  [...document.querySelectorAll('#main input:not([type=checkbox]):not([type=file])')].some(i => i.value !== i.defaultValue);
 
 function status() {
   const waiting = outbox.filter(c => !c.rejected).length;
   const rejected = outbox.length - waiting;
-  $('sync').textContent = [message || (waiting ? `${waiting} waiting to be saved` : 'All saved'), rejected ? `${rejected} rejected (see Settings)` : ''].filter(Boolean).join(' · ');
+  const offline = message === 'offline' ? `Offline · ${waiting} saved on this phone` : message;
+  $('sync').textContent = [offline || (waiting ? `${waiting} waiting to be saved` : 'All saved'), rejected ? `${rejected} rejected (see Settings)` : ''].filter(Boolean).join(' · ');
 }
 
 // ---- drawing
@@ -134,13 +141,32 @@ function chosen(ex) {
 }
 const setsOn = (date, day, id) => rows('Sets').filter(s => s.date === date && s.routine_day === day && s.exercise_id === id).sort((a, b) => a.set - b.set);
 
-function verdict(date, day, id, type, range) {
+function verdict(date, day, id, type, range, step) {
   const current = setsOn(date, day, id);
   const earlier = V3.sessions(data.Sets, id, date, day);
-  const result = V3.compare(earlier.at(-1) || [], current, type, low(range));
+  const prev = earlier.at(-1) || [];
+  const result = V3.compare(prev, current, type, low(range));
+  if (result === 'first') return 'First log, starting point saved';
   const first = rows('Sets').map(s => s.date).sort()[0];
-  if (first && date >= V3.addDays(first, 28) && V3.isBest(earlier, current, type)) return 'New best';
-  return { first: 'First log, starting point saved', better: 'Better than last time', same: 'Same as last time', under: 'A bit under last time' }[result];
+  const settled = first && date >= V3.addDays(first, 28);
+  const gap = Math.round((V3.parse(date) - V3.parse(prev[0].date)) / 864e5);
+  let text = { better: 'Better than last time', same: 'Same as last time', under: 'A bit under last time' }[result];
+  if (result === 'under' && gap > 14) text = 'Welcome back';
+  if (settled && V3.isBest(V3.sessions(data.Sets, id, date), current, type)) text = 'New best';
+  const main = fieldsFor(type)[0];
+  const sum = (sets, f) => sets.reduce((t, s) => t + (Number(s[f]) || 0), 0);
+  const top = sets => Math.max(...sets.map(s => Number(s[main]) || 0));
+  const reps = sum(current.slice(0, prev.length), 'reps') - sum(prev.slice(0, current.length), 'reps');
+  const signed = n => `${n > 0 ? '+' : ''}${Math.round(n * 10) / 10}`;
+  let change;
+  if (main === 'weight' || main === 'assistance') change = top(current) !== top(prev) ? `${signed(top(current) - top(prev))} ${unit[main]}` : reps ? `${signed(reps)} reps at ${top(prev)} kg` : '';
+  else change = sum(current, main) !== sum(prev, main) ? `${signed(sum(current, main) - sum(prev, main))} ${unit[main]}` : '';
+  const notes = [change && `${change} since ${pretty(prev[0].date)}`,
+    current.length < prev.length && `${prev.length - current.length} set fewer`,
+    prev[0].routine_day !== day && `compared with ${prev[0].routine_day}`];
+  const high = Number(String(range).split('-')[1]);
+  if (settled && main === 'weight' && Number(step) && high && current.every(s => Number(s.reps) >= high)) notes.push(`try +${step} kg next time`);
+  return [text, ...notes.filter(Boolean)].join(' · ');
 }
 
 function toast(text) {
@@ -157,14 +183,22 @@ async function markDay(fields) {
 
 async function tick(ex, pick, numbers, fields) {
   const wasDone = setsOn(workDate, ex.day, pick.id).length;
+  const key = n => `${workDate}|${ex.day}|${pick.id}|${n}`;
+  const ready = [];
+  let above = find('Sets', key(numbers[0] - 1));
   for (const n of numbers) {
-    const id = `${workDate}|${ex.day}|${pick.id}|${n}`;
-    const values = drafts[id];
+    const values = Object.fromEntries(fields.map(f => [f, drafts[key(n)][f] || above?.[f] || '']));
     if (!fields.every(f => values[f] !== '' && Number(values[f]) >= 0)) return toast(`Fill in set ${n} first`);
-    await save('Sets', id, { date: workDate, routine_day: ex.day, exercise_id: pick.id, set: String(n), ...values });
+    ready.push([n, values]);
+    above = values;
   }
+  for (const [n, values] of ready) {
+    await save('Sets', key(n), { date: workDate, routine_day: ex.day, exercise_id: pick.id, set: String(n), ...values });
+    delete local.drafts[key(n)];
+  }
+  await put('local', local);
   if (!find('Days', workDate)?.status) await markDay({ status: 'Attended', status_source: 'auto' });
-  if (wasDone < Number(ex.sets) && setsOn(workDate, ex.day, pick.id).length >= Number(ex.sets)) toast(`${pick.name}: ${verdict(workDate, ex.day, pick.id, ex.field_type, ex.reps_range)}`);
+  if (wasDone < Number(ex.sets) && setsOn(workDate, ex.day, pick.id).length >= Number(ex.sets)) toast(`${pick.name}: ${verdict(workDate, ex.day, pick.id, ex.field_type, ex.reps_range, ex.step)}`);
   render();
 }
 
@@ -191,13 +225,18 @@ function exerciseCard(ex) {
   for (let n = 1; n <= Number(ex.sets); n++) {
     const id = `${workDate}|${ex.day}|${pick.id}|${n}`;
     const saved = find('Sets', id);
-    const before = last?.[n - 1] || last?.at(-1);
-    const values = drafts[id] = drafts[id] || Object.fromEntries(fields.map(f => [f, (saved || before)?.[f] || '']));
-    lines.push(h('div', { class: 'set', style: null },
+    const before = last?.[n - 1] || last?.at(-1) || find('Sets', `${workDate}|${ex.day}|${pick.id}|${n - 1}`);
+    const values = drafts[id] = Object.fromEntries(fields.map(f => [f, (saved ? saved[f] : local.drafts[id]?.[f] ?? before?.[f]) || '']));
+    lines.push(h('div', { class: 'set' },
       h('small', null, String(n)),
       fields.map(f => h('input', { inputmode: f === 'weight' || f === 'assistance' ? 'decimal' : 'numeric', value: values[f], placeholder: unit[f], 'aria-label': `${pick.name} set ${n} ${unit[f]}`,
-        oninput: e => { values[f] = e.target.value.trim().replace(',', '.'); },
-        onchange: () => { if (find('Sets', id) && values[f] !== '') save('Sets', id, { ...values }); } })),
+        onfocus: e => e.target.select(),
+        oninput: e => { values[f] = e.target.value.trim().replace(',', '.'); if (!saved) { local.drafts[id] = values; put('local', local); } },
+        onchange: e => {
+          if (!saved) return;
+          if (values[f] !== '' && Number(values[f]) >= 0) { e.target.defaultValue = e.target.value; save('Sets', id, { ...values }); }
+          else { values[f] = saved[f]; e.target.value = saved[f]; toast('Enter a number'); }
+        } })),
       button('✓', () => saved ? untick(id) : tick(ex, pick, [n], fields), { 'aria-pressed': String(!!saved), 'aria-label': `${pick.name} set ${n} done` })));
     lines.at(-1).style.setProperty('--n', fields.length);
   }
@@ -205,7 +244,7 @@ function exerciseCard(ex) {
   return card(head,
     h('small', null, `${fields.map(f => unit[f]).join(' · ')}${last ? ` · last ${pretty(last[0].date)}` : ''}`),
     h('div', { class: 'sets' }, lines),
-    missing.length ? button('Tick all sets', () => tick(ex, pick, missing, fields)) : muted(`${done.length} sets done · ${verdict(workDate, ex.day, pick.id, type, ex.reps_range)}`));
+    missing.length ? button('Tick all sets', () => tick(ex, pick, missing, fields)) : muted(`${done.length} sets done · ${verdict(workDate, ex.day, pick.id, type, ex.reps_range, ex.step)}`));
 }
 
 function weekLine() {
@@ -215,7 +254,7 @@ function weekLine() {
   seen.forEach(s => {
     const ex = rows('Routine').find(r => r.day === s.routine_day && (r.exercise_id === s.exercise_id || V3.slug(r.swap || '') === s.exercise_id));
     if (!ex) return;
-    const v = verdict(s.date, s.routine_day, s.exercise_id, ex.field_type, ex.reps_range).split(',')[0].replace(' than last time', '').replace(' as last time', '').replace(' last time', '');
+    const v = verdict(s.date, s.routine_day, s.exercise_id, ex.field_type, ex.reps_range).split(/,| · /)[0].replace(' than last time', '').replace(' as last time', '').replace(' last time', '');
     count[v] = (count[v] || 0) + 1;
   });
   return Object.entries(count).map(([k, v]) => `${v} ${k.toLowerCase()}`).join(' · ');
@@ -227,10 +266,17 @@ const statusSelect = () => {
     ['', ...V3.STATUSES].map(s => h('option', { value: s, selected: (d?.status || '') === s }, s || 'Not set'))));
 };
 
+// The routine with most sets logged that day, otherwise the weekday's own.
+function dayDone(date) {
+  const count = {};
+  rows('Sets').filter(s => s.date === date).forEach(s => { count[s.routine_day] = (count[s.routine_day] || 0) + 1; });
+  return Object.keys(count).sort((a, b) => count[b] - count[a])[0] || V3.dayName(date);
+}
+const handled = (date, e) => local.skip[`${date}|${e.id}`] || setsOn(date, e.day, chosen(e).id).length >= Number(e.sets);
+
 function openWorkout(date) {
   workDate = date; // fixed here, so logging past midnight does not split the workout
-  const logged = rows('Sets').find(s => s.date === date)?.routine_day;
-  routineDay = logged || V3.dayName(date);
+  routineDay = dayDone(date);
   screen = 'workout';
   render();
   scrollTo(0, 0);
@@ -289,10 +335,11 @@ function lineChart(title, points, unitName) {
   const y = v => max === min ? 60 : 96 - 72 * (v - min) / (max - min);
   const chart = svg('svg', { viewBox: '0 0 320 128', class: 'chart', role: 'img', 'aria-label': `${title}: ${points.map(p => `${p.label} ${p.value} ${unitName}`).join(', ')}` },
     svg('polyline', { class: 'trace', points: values.map((v, i) => `${x(i)},${y(v)}`).join(' ') }),
-    ...points.map((p, i) => svg('circle', { class: 'dot', cx: x(i), cy: y(p.value), r: 5, onclick: () => toast(`${p.label}: ${p.value} ${unitName}`) })),
-    svg('text', { x: 8, y: 124 }, points[0].label),
+    ...points.flatMap((p, i) => [svg('circle', { class: 'dot', cx: x(i), cy: y(p.value), r: 5 }),
+      svg('circle', { cx: x(i), cy: y(p.value), r: 16, fill: 'transparent', onclick: () => toast(`${p.label}: ${p.value} ${unitName}`) })]),
+    points.length > 1 ? svg('text', { x: 8, y: 124 }, points[0].label) : null,
     svg('text', { x: 312, y: 124, 'text-anchor': 'end' }, points.at(-1).label),
-    svg('text', { x: 312, y: 14, 'text-anchor': 'end' }, `latest ${values.at(-1)} ${unitName} · range ${min}–${max}`));
+    svg('text', { x: 312, y: 14, 'text-anchor': 'end' }, `latest ${values.at(-1)} ${unitName}${min === max ? '' : ` · range ${min}–${max}`}`));
   return card(h('h2', null, title), chart);
 }
 
@@ -313,6 +360,17 @@ async function importFile(input) {
   toast(`Rows added: ${added.length}`);
   render();
   sync();
+}
+
+function weightField(date) {
+  return h('input', { inputmode: 'decimal', placeholder: 'Weight, kg', 'aria-label': `Weight in kg, ${pretty(date)}`, value: find('Weight', date)?.kg || '',
+    onchange: async e => {
+      const value = e.target.value.trim().replace(',', '.');
+      if (!(Number(value) >= 30 && Number(value) <= 250)) return toast('Enter a weight in kg');
+      e.target.defaultValue = e.target.value;
+      await save('Weight', date, { date, kg: value });
+      toast('Weight saved');
+    } });
 }
 
 // ---- screens
@@ -337,9 +395,9 @@ const screens = {
     const now = today(), weekNow = V3.week(data.Days, V3.monday(now), target());
     const cost = V3.cost(data.Memberships, data.Days);
     const average = V3.weightAverage(data.Weight, now);
-    const list = exercises(V3.dayName(now)).filter(e => !e.optional);
     workDate = now;
-    const exDone = list.filter(e => setsOn(now, e.day, chosen(e).id).length >= Number(e.sets)).length;
+    const list = exercises(dayDone(now)).filter(e => !e.optional);
+    const exDone = list.filter(e => handled(now, e)).length;
     const stat = (label, value, note) => card(h('small', null, label), h('p', { class: 'big' }, value), note ? h('small', null, note) : null);
     const content = contentToday();
     const tile = (name, note, done, total, onclick) => button([ring(done, total), h('strong', null, name), h('small', null, note)], onclick);
@@ -354,7 +412,7 @@ const screens = {
     return [pretty(now), [
       strip,
       blank ? card(h('h2', null, `What happened on ${pretty(blank)}?`), h('select', { 'aria-label': 'Day status', onchange: async e => {
-        e.target.blur(); workDate = blank; await markDay({ status: e.target.value, status_source: 'manual' }); local.asked = now; await put('local', local); render();
+        if (!e.target.value) return; e.target.blur(); workDate = blank; await markDay({ status: e.target.value, status_source: 'manual' }); local.asked = now; await put('local', local); render();
       } }, ['', ...V3.STATUSES].map(s => h('option', { value: s }, s || 'Choose')))) : null,
       h('div', { class: 'tiles' },
         tile('Workout', list.length ? `${exDone} of ${list.length}` : 'Rest day', exDone, list.length, () => openWorkout(now)),
@@ -367,7 +425,7 @@ const screens = {
       card(h('div', { class: 'row' }, h('div', { class: 'grow' }, kg), button('Save weight', async () => {
         const value = kg.value.trim().replace(',', '.');
         if (!(Number(value) >= 30 && Number(value) <= 250)) return toast('Enter a weight in kg');
-        kg.blur(); await save('Weight', now, { date: now, kg: value }); toast('Weight saved'); render();
+        kg.blur(); kg.defaultValue = kg.value; await save('Weight', now, { date: now, kg: value }); toast('Weight saved'); render();
       })), muted(average ? `7-day average ${average.toFixed(1)} kg` : 'Weigh in on 3 or more mornings a week')),
     ]];
   },
@@ -376,7 +434,7 @@ const screens = {
     const d = find('Days', workDate);
     const list = exercises(routineDay);
     const main = list.filter(e => !e.optional);
-    const handled = main.filter(e => local.skip[`${workDate}|${e.id}`] || setsOn(workDate, e.day, chosen(e).id).length >= Number(e.sets)).length;
+    const count = main.filter(e => handled(workDate, e)).length;
     const line = weekLine();
     return [pretty(workDate), [
       card(
@@ -384,7 +442,8 @@ const screens = {
           V3.DAYS.map(x => h('option', { value: x, selected: x === routineDay }, x === 'Sun' ? 'Sunday (rest)' : x)))),
         statusSelect(),
         button('Not at the gym (home or hotel)', async () => { await markDay({ off_gym: d?.off_gym === '1' ? '' : '1' }); render(); }, { 'aria-pressed': String(d?.off_gym === '1') })),
-      main.length ? muted(handled === main.length || local.finished[workDate] ? 'Workout finished' : `${handled} of ${main.length} exercises`) : muted('No exercises for this day'),
+      main.length ? muted(count === main.length || local.finished[workDate] ? 'Workout finished' : `${count} of ${main.length} exercises`) : muted('No exercises for this day'),
+      workDate < today() ? card(h('div', { class: 'row' }, h('div', { class: 'grow' }, weightField(workDate)), button('Diet for this day', () => openDiet(workDate)))) : null,
       ...list.map(exerciseCard),
       line ? card(h('small', null, 'This week'), h('p', null, line)) : null,
       list.length ? button('Finish', async () => { local.finished[workDate] = true; await put('local', local); screen = 'home'; render(); scrollTo(0, 0); }, { class: 'primary' }) : null,
@@ -422,6 +481,7 @@ const screens = {
         await save('SavedMeals', old?.id || crypto.randomUUID(), { name: meal, portion: per.value.trim(), kcal: round1(k / n), protein_g: round1(p / n) });
       }
       document.activeElement.blur();
+      form.reset();
       await addMeal(meal, n, per.value.trim(), k, p);
     } }, h('h2', null, 'New meal'), name, h('div', { class: 'row' }, qty, per), h('div', { class: 'row' }, kcal, protein),
       h('label', { class: 'row' }, keep, 'Save for one-tap repeats'), h('button', { class: 'primary' }, 'Add meal'));
@@ -457,7 +517,9 @@ const screens = {
         e.preventDefault();
         if (!task.value.trim() || !when.value) return toast('Write a task and pick a date');
         document.activeElement.blur();
-        await save('Todos', crypto.randomUUID(), { date: when.value, task: task.value.trim(), done_date: '' });
+        const entry = { date: when.value, task: task.value.trim(), done_date: '' };
+        e.target.reset();
+        await save('Todos', crypto.randomUUID(), entry);
         render();
       } }, task, when, h('button', { class: 'primary' }, 'Add')),
       group('To do', all.filter(t => !t.done_date && t.date <= now)),
@@ -478,9 +540,12 @@ const screens = {
     const heat = [];
     for (let d = weeks[0]; d <= V3.addDays(start, 6); d = V3.addDays(d, 1)) heat.push(h('span', { class: d > now ? '' : dayClass(find('Days', d)), title: `${label(d)} ${find('Days', d)?.status || ''}` }));
     const names = new Map(rows('Routine').flatMap(r => [[r.exercise_id, r.name], ...(r.swap ? [[V3.slug(r.swap), r.swap]] : [])]));
-    const ids = [...new Set(rows('Sets').filter(s => Number(s.weight) > 0).map(s => s.exercise_id))].sort();
+    const ids = [...new Set(rows('Sets').map(s => s.exercise_id))].sort();
     const picked = ids.includes(screens.exercise) ? screens.exercise : ids[0];
-    const strength = picked ? V3.sessions(data.Sets, picked, '9999').map(sets => ({ label: label(sets[0].date), value: Math.max(...sets.map(s => Number(s.weight) || 0)) })) : [];
+    const sample = rows('Sets').find(s => s.exercise_id === picked) || {};
+    const measure = ['weight', 'assistance', 'seconds', 'reps', 'steps', 'minutes'].find(f => sample[f]) || 'reps';
+    const best = measure === 'assistance' ? Math.min : Math.max;
+    const strength = picked ? V3.sessions(data.Sets, picked, '9999').map(sets => ({ label: label(sets[0].date), value: best(...sets.map(s => Number(s[measure]) || 0)) })) : [];
     return ['Dashboard', [
       h('div', { class: 'stats' },
         stat('This week', `${weekNow.visits}/${weekNow.target}`, 'visits'),
@@ -496,7 +561,7 @@ const screens = {
       barChart('Sets each week', weeks.map(w => ({ label: label(w), value: rows('Sets').filter(s => s.date >= w && s.date <= V3.addDays(w, 6)).length }))),
       picked ? card(h('h2', null, 'Strength'), h('select', { 'aria-label': 'Exercise', onchange: e => { screens.exercise = e.target.value; e.target.blur(); render(); } },
         ids.map(id => h('option', { value: id, selected: id === picked }, names.get(id) || id)))) : null,
-      picked ? lineChart(`Top weight: ${names.get(picked) || picked}`, strength, 'kg') : null,
+      picked ? lineChart(`${measure === 'assistance' ? 'Least assistance' : 'Best set'}: ${names.get(picked) || picked}`, strength, unit[measure]) : null,
     ]];
   },
 
@@ -507,13 +572,13 @@ const screens = {
       card(h('h2', null, 'Weekly visit target'), h('div', { class: 'row' }, h('div', { class: 'grow' }, input), button('Save', async () => {
         const n = Number(input.value);
         if (!(Number.isInteger(n) && n >= 1 && n <= 6)) return toast('Choose 1 to 6');
-        input.blur(); await save('Settings', 'target', { value: String(n) }); toast('Saved'); render();
+        input.blur(); input.defaultValue = input.value; await save('Settings', 'target', { value: String(n) }); toast('Saved'); render();
       }))),
       card(h('h2', null, 'Daily targets'), ...[['protein', 'Protein, g (120 or more)', 120], ['kcal', 'Calories, kcal (1,700 or more)', 1700]].map(([id, label, min]) => {
         const field = h('input', { inputmode: 'numeric', value: String(goal(id)) });
         return h('div', { class: 'row' }, h('div', { class: 'grow' }, h('label', null, label, field)), button('Save', async () => {
           if (!(Number(field.value) >= min)) return toast(`At least ${min}`);
-          field.blur(); await save('Settings', id, { value: String(Number(field.value)) }); toast('Saved'); render();
+          field.blur(); field.defaultValue = field.value; await save('Settings', id, { value: String(Number(field.value)) }); toast('Saved'); render();
         }));
       })),
       card(h('h2', null, 'Import v2 history'), h('input', { type: 'file', accept: '.json,application/json', 'aria-label': 'History file', onchange: e => importFile(e.target) }), muted('Once only. Adds what is missing and never overwrites.')),
@@ -540,12 +605,16 @@ function render() {
 
 addEventListener('online', sync);
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && sync());
-navigator.serviceWorker?.register('sw.js');
+if (navigator.serviceWorker) {
+  const had = navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then(r => document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && r.update().catch(() => {})));
+  navigator.serviceWorker.addEventListener('controllerchange', () => had && !typing() && location.reload());
+}
 navigator.storage?.persist?.();
 
 (async () => {
   [setup, snapshot, local] = await Promise.all([get('setup'), get('snapshot'), get('local')]);
-  local = local || { swap: {}, skip: {}, finished: {} };
+  local = { swap: {}, skip: {}, finished: {}, drafts: {}, ...local };
   outbox = await run('outbox', 'readonly', s => s.getAll());
   refresh();
   render();
