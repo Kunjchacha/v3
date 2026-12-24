@@ -1,5 +1,5 @@
 @font-face{font-family:Archivo;src:url(archivo.woff) format('woff');font-weight:900;font-stretch:125%;font-display:swap}
-:root{--bg:#0B0D10;--card:#15181D;--text:#F2F4F7;--muted:#9AA3AF;--line:#626A78;--volt:#D7FF3A}
+:root{--visit:#A8CC2C;--miss:#C23B35;--excused:#5C7FD8;--off:#4A515E;--blank:#232830;--bg:#0B0D10;--card:#15181D;--text:#F2F4F7;--muted:#9AA3AF;--line:#626A78;--volt:#D7FF3A}
 *{box-sizing:border-box}
 html{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;overscroll-behavior:none}
 body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 -apple-system,system-ui,sans-serif;padding:max(16px,env(safe-area-inset-top)) 16px calc(88px + env(safe-area-inset-bottom))}
@@ -33,23 +33,27 @@ label input,label select{color:var(--text)}
 .strip,.grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
 .strip button,.grid button{padding:4px 0;min-height:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;border-radius:10px;font-variant-numeric:tabular-nums}
 .strip button[aria-current=date],.grid button[aria-current=date]{border:2px solid var(--text)}
-.visit{background:#55790F}.miss{background:#A23B3B}.excused{background:#3D5A99}.off{background:#4A515E}
+.visit{background:var(--visit);color:var(--bg)}.miss{background:var(--miss)}.excused{background:var(--excused);color:var(--bg)}.off{background:var(--off)}
+.strip button.visit,.grid button.visit{border-color:var(--visit)}.grid button.blank,.strip button.blank{border-style:dashed}.grid button:disabled{border-color:transparent;opacity:.35}
+button.miss::after{content:'×'}button.excused::after{content:'–'}.strip button.miss::after,.strip button.excused::after,.grid button.miss::after,.grid button.excused::after{font-size:12px;line-height:1}
 .marks{font-size:10px;letter-spacing:2px;min-height:14px}
 .sets{display:grid;gap:6px}
 .set{display:grid;grid-template-columns:22px repeat(var(--n),1fr) 52px;gap:6px;align-items:center}
 .tag{font-size:12px;border:1px solid var(--line);border-radius:999px;padding:2px 8px;color:var(--muted)}
 #tabs{position:fixed;left:0;right:0;bottom:0;display:flex;gap:6px;padding:8px 12px calc(8px + env(safe-area-inset-bottom));background:var(--bg)}
-#tabs button{flex:1;padding:0;border:0;font-size:14px}
-#toast{position:fixed;left:16px;right:16px;bottom:calc(76px + env(safe-area-inset-bottom));background:var(--volt);color:var(--bg);font-weight:700;border-radius:14px;padding:14px}
+#tabs button{flex:1;padding:4px 0;border:0;font-size:12px;display:flex;flex-direction:column;align-items:center;gap:2px}
+#tabs svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#toast{position:fixed;left:16px;right:16px;bottom:calc(76px + env(safe-area-inset-bottom));background:var(--volt);color:var(--bg);font-weight:700;border-radius:14px;padding:14px;display:flex;align-items:center;gap:8px}
+#toast button{background:var(--bg);color:var(--text);border-color:var(--bg)}
+#toast .grow{flex:1}
 .chart{width:100%;height:auto;display:block}
 .chart text{fill:var(--muted);font-size:11px}
 .chart .bar{fill:var(--volt)}
 .chart .goal{stroke:var(--text);stroke-width:2}
 .chart .trace{fill:none;stroke:var(--volt);stroke-width:2}
 .chart .dot{fill:var(--volt);stroke:var(--card);stroke-width:2}
-.heat{display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,14px);gap:3px;justify-content:start}
-.heat span{width:14px;border-radius:3px}
-:where(.heat span){background:#2B3038}
+.heat rect.visit{fill:var(--visit)}.heat rect.miss{fill:var(--miss)}.heat rect.excused{fill:var(--excused)}.heat rect.off{fill:var(--off)}.heat rect.blank{fill:var(--blank)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted)}.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px}.legend i.blank{background:var(--blank)}
 label.row{flex-direction:row;align-items:center}
 .done{text-decoration:line-through;color:var(--muted)}
 input[type=checkbox]{width:24px;min-height:24px}
@@ -57,3 +61,26 @@ input[type=file]{padding:10px}
 [hidden]{display:none!important}
 @media (prefers-reduced-motion:reduce){button{transition:none}}
 .qty{width:64px}
+.lead{font-weight:700}
+#back{border:0;background:none;padding:0;color:var(--muted)}
+.copied input{color:var(--muted)}
+.choices{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.choices button{padding:0 4px}
+.check{width:44px;border-radius:999px;padding:0}.check[aria-pressed=false]{color:transparent}
+.chart .bar.current{opacity:.45}
+.wide{width:100%;min-height:52px}
+.dots{display:flex;gap:6px}.dots span{flex:1;height:8px;border-radius:4px;background:var(--line)}.dots span.on{background:var(--volt)}
+progress{width:100%;height:8px;-webkit-appearance:none;appearance:none;border:0;background:var(--line);border-radius:4px;overflow:hidden}
+progress::-webkit-progress-bar{background:var(--line)}progress::-webkit-progress-value{background:var(--volt)}progress::-moz-progress-bar{background:var(--volt)}
+.progress{position:sticky;top:0;z-index:2;background:var(--bg);padding:max(6px,env(safe-area-inset-top)) 0 8px;display:flex;flex-direction:column;gap:6px}
+summary{min-height:44px;display:flex;flex-direction:column;justify-content:center;cursor:pointer;color:var(--muted);list-style-position:inside}
+summary strong{color:var(--text)}
+details.card>summary{min-height:32px}
+summary{position:relative;padding-right:24px}summary::after{content:'›';position:absolute;right:6px;top:50%;transform:translateY(-50%);font-size:20px}details[open]>summary::after{transform:translateY(-50%) rotate(90deg)}
+details:not(.card)>summary{padding:0 4px}
+details>form{margin-top:8px}
+.finished{border:1px solid var(--visit);scroll-margin:80px 0 96px}
+button.line{display:flex;flex-direction:column;align-items:flex-start;padding:8px 12px;text-align:left}
+button.line[aria-pressed=true]{background:var(--card);color:var(--text);border-color:var(--volt)}
+.stats.two{grid-template-columns:1fr 1fr}
+.chart .axis{stroke:var(--line);stroke-width:.5}
+.probe{position:fixed;visibility:hidden;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}

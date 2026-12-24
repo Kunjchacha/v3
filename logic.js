@@ -54,7 +54,20 @@ var V3 = (function () {
     const m = live(memberships).sort((a, b) => a.id.localeCompare(b.id)).pop();
     if (!m) return null;
     const visits = live(days).filter(d => isVisit(d) && d.date >= m.id && d.date <= m.end).length;
-    return { visits, each: visits ? Number(m.fee) / visits : null };
+    const goal = Math.ceil(Number(m.fee) / 100); // visits that bring one visit down to ₹100
+    return { visits, each: visits ? Number(m.fee) / visits : null, goal, toGo: Math.max(0, goal - visits), end: m.end };
+  }
+
+  // One line per logged exercise: its measure, latest, best and first session value.
+  function strength(sets) {
+    const ids = [...new Set(live(sets).map(s => s.exercise_id))].sort();
+    return ids.map(id => {
+      const all = sessions(sets, id, '9999');
+      const measure = ['weight', 'assistance', 'seconds', 'reps', 'steps', 'minutes'].find(f => all.some(x => x.some(s => s[f]))) || 'reps';
+      const pick = measure === 'assistance' ? Math.min : Math.max;
+      const points = all.map(x => ({ date: x[0].date, value: pick(...x.map(s => num(s[measure]))) }));
+      return { id, measure, points, latest: points[points.length - 1].value, first: points[0].value, best: pick(...points.map(p => p.value)) };
+    });
   }
 
   const num = v => Number(v) || 0;
@@ -156,6 +169,6 @@ var V3 = (function () {
     return { done, rejected };
   }
 
-  return { SCHEMA, TABS, STATUSES, DAYS, iso, parse, addDays, dayName, monday, slug, live, isVisit, week, streak, cost, compare, isBest, sessions, weightAverage, foodTotals, foodAverage, marks, key, merge, settle };
+  return { SCHEMA, TABS, STATUSES, DAYS, iso, parse, addDays, dayName, monday, slug, live, isVisit, week, streak, cost, compare, isBest, sessions, strength, weightAverage, foodTotals, foodAverage, marks, key, merge, settle };
 })();
 if (typeof module !== 'undefined') module.exports = V3;

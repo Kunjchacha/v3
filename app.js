@@ -1,16 +1,35 @@
 const $ = id => document.getElementById(id);
+const VERSION = '4'; // same number as CACHE in sw.js
+
+// ---- errors are kept (no entry contents) for the report in Settings
+let errors = [];
+try { errors = JSON.parse(localStorage.errors || '[]'); } catch (e) { /* start empty */ }
+function note(text) {
+  errors = errors.concat(`${new Date().toISOString()} ${String(text).replace(/https?:\S+/g, 'link')}`.slice(0, 200)).slice(-20);
+  try { localStorage.errors = JSON.stringify(errors); } catch (e) { /* storage full or blocked */ }
+}
+addEventListener('error', e => note(e.message));
+addEventListener('unhandledrejection', e => note(e.reason?.message || e.reason));
 
 // ---- storage: 'kv' holds setup, the Sheet's copy and local choices; 'outbox' holds unsent changes
-const db = new Promise((ok, no) => {
+let conn;
+const open = () => conn || (conn = new Promise((ok, no) => {
   const r = indexedDB.open('v3', 1);
   r.onupgradeneeded = () => { r.result.createObjectStore('kv'); r.result.createObjectStore('outbox'); };
-  r.onsuccess = () => ok(r.result);
+  r.onsuccess = () => { r.result.onclose = r.result.onversionchange = () => { r.result.close(); conn = null; }; ok(r.result); };
   r.onerror = () => no(r.error);
-});
-async function run(store, mode, fn) {
-  const t = (await db).transaction(store, mode);
-  const r = fn(t.objectStore(store));
-  return new Promise((ok, no) => { t.oncomplete = () => ok(r && r.result); t.onerror = t.onabort = () => no(t.error); });
+}));
+// iOS can drop the connection while the app is in the background, so one retry on a fresh one.
+async function run(store, mode, fn, retried) {
+  try {
+    const t = (await open()).transaction(store, mode);
+    const r = fn(t.objectStore(store));
+    return await new Promise((ok, no) => { t.oncomplete = () => ok(r && r.result); t.onerror = t.onabort = () => no(t.error || new Error('storage stopped')); });
+  } catch (e) {
+    conn = null;
+    if (!retried) return run(store, mode, fn, true);
+    throw e;
+  }
 }
 const get = key => run('kv', 'readonly', s => s.get(key));
 const put = (key, value) => run('kv', 'readwrite', s => s.put(value, key));
@@ -20,7 +39,7 @@ let screen = 'home', workDate, routineDay, month, message = '', lastStamp = 0;
 const drafts = {};
 
 const today = () => V3.iso(new Date());
-let foodDate, openedOn, mealDraft = {};
+let foodDate, openedOn, mealDraft = {}, taskDraft = '';
 const rows = tab => V3.live(data[tab]);
 const find = (tab, id) => rows(tab).find(r => r.id === id);
 const target = () => Number(find('Settings', 'target')?.value || 6);
@@ -31,7 +50,13 @@ async function save(tab, id, fields) {
   lastStamp = Math.max(Date.now(), lastStamp + 1);
   const old = outbox.find(c => V3.key(c) === `${tab}|${id}`);
   const change = { tab, row: { ...old?.row, deleted: '', ...fields, id, updatedAt: String(lastStamp) } };
-  await run('outbox', 'readwrite', s => s.put(change, V3.key(change)));
+  try {
+    await run('outbox', 'readwrite', s => s.put(change, V3.key(change)));
+  } catch (e) {
+    note(`save failed: ${e.message}`);
+    toast('That did NOT save. Close the app, open it again and retry.');
+    throw e;
+  }
   outbox = outbox.filter(c => c !== old).concat(change);
   refresh();
   clearTimeout(save.timer);
@@ -50,7 +75,7 @@ async function sync() {
     const changes = outbox.filter(c => !c.rejected).slice(0, 500);
     // text/plain keeps this a simple request: Apps Script cannot answer a CORS preflight
     const res = await fetch(setup.url, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ secret: setup.secret, schema: V3.SCHEMA, changes }), signal: AbortSignal.timeout?.(45000) });
-    const reply = await res.json();
+    const reply = await res.json().catch(() => { throw new Error('the Sheet script did not answer properly'); });
     if (!reply.ok) throw new Error(reply.error);
     const { done, rejected } = V3.settle(outbox, reply.results);
     for (const c of outbox.filter(c => rejected.includes(V3.key(c)))) {
@@ -66,7 +91,10 @@ async function sync() {
     await put('snapshot', snapshot);
     refresh();
     message = '';
+    local.synced = Date.now();
+    await put('local', local);
   } catch (e) {
+    note(`sync: ${e.name} ${e.message}`);
     message = ['TypeError', 'TimeoutError', 'AbortError'].includes(e.name) ? 'offline' : `Not saved yet (${e.message})`;
   }
   busy = false;
@@ -171,12 +199,22 @@ function verdict(date, day, id, type, range, step) {
   return [text, ...notes.filter(Boolean)].join(' · ');
 }
 
-function toast(text) {
-  $('toast').textContent = text;
+function toast(text, action, run) {
+  $('toast').replaceChildren(h('span', { class: 'grow' }, text), ...(action ? [button(action, () => { $('toast').hidden = true; run(); })] : []));
   $('toast').hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => { $('toast').hidden = true; }, 3500);
+  toast.timer = setTimeout(() => { $('toast').hidden = true; }, action ? 6000 : 3500);
 }
+
+async function remove(tab, id) {
+  await save(tab, id, { deleted: '1' });
+  render();
+  toast('Removed', 'Undo', async () => { await save(tab, id, { deleted: '' }); render(); });
+}
+
+const opened = new Set(); // which folded sections are open, so a redraw keeps them
+const fold = (id, props, summary, ...children) => h('details', { ...props, 'data-id': id, open: opened.has(id), ontoggle: e => { e.target.open ? opened.add(id) : opened.delete(id); } }, h('summary', null, summary), ...children);
+const bar = (value, max, label) => h('progress', { value: String(Math.min(value, max)), max: String(Math.max(1, max)), 'aria-label': label });
 
 async function markDay(fields) {
   const d = find('Days', workDate);
@@ -202,6 +240,8 @@ async function tick(ex, pick, numbers, fields) {
   if (!find('Days', workDate)?.status) await markDay({ status: 'Attended', status_source: 'auto' });
   if (wasDone < Number(ex.sets) && setsOn(workDate, ex.day, pick.id).length >= Number(ex.sets)) toast(`${pick.name}: ${verdict(workDate, ex.day, pick.id, ex.field_type, ex.reps_range, ex.step)}`);
   render();
+  // a finished card folds up: keep it in view so the next exercise is where the eye is
+  document.querySelector(`[data-id="${workDate}|${ex.id}"]`)?.scrollIntoView({ block: 'nearest' });
 }
 
 async function untick(id) {
@@ -232,24 +272,26 @@ function exerciseCard(ex) {
     const saved = find('Sets', id);
     const before = last?.[n - 1] || last?.at(-1) || find('Sets', `${workDate}|${ex.day}|${pick.id}|${n - 1}`);
     const values = drafts[id] = Object.fromEntries(fields.map(f => [f, (saved ? saved[f] : local.drafts[id]?.[f] ?? before?.[f]) || '']));
-    lines.push(h('div', { class: 'set' },
+    lines.push(h('div', { class: saved || local.drafts[id] ? 'set' : 'set copied' },
       h('small', null, String(n)),
       fields.map(f => h('input', { inputmode: f === 'weight' || f === 'assistance' ? 'decimal' : 'numeric', value: values[f], placeholder: unit[f], 'aria-label': `${pick.name} set ${n} ${unit[f]}`,
         onfocus: e => e.target.select(),
-        oninput: e => { values[f] = e.target.value.trim().replace(',', '.'); if (!saved) { local.drafts[id] = values; put('local', local); } },
+        oninput: e => { e.target.closest('.set').classList.remove('copied'); values[f] = e.target.value.trim().replace(',', '.'); if (!saved) { local.drafts[id] = values; put('local', local); } },
         onchange: e => {
           if (!saved) return;
           if (values[f] !== '' && Number(values[f]) >= 0) { e.target.defaultValue = e.target.value; save('Sets', id, { ...values }); }
-          else { values[f] = saved[f]; e.target.value = saved[f]; toast('Enter a number'); }
+          else { values[f] = e.target.value = find('Sets', id)[f]; toast('Enter a number'); }
         } })),
       button('✓', () => saved ? untick(id) : tick(ex, pick, [n], fields), { 'aria-pressed': String(!!saved), 'aria-label': `${pick.name} set ${n} done` })));
     lines.at(-1).style.setProperty('--n', fields.length);
   }
   const missing = lines.map((_, i) => i + 1).filter(n => !find('Sets', `${workDate}|${ex.day}|${pick.id}|${n}`));
-  return card(head,
+  const body = [
     h('small', null, `${fields.map(f => unit[f]).join(' · ')}${last ? ` · last ${pretty(last[0].date)}` : ''}`),
-    h('div', { class: 'sets' }, lines),
-    missing.length ? button('Tick all sets', () => tick(ex, pick, missing, fields)) : muted(`${done.length} sets done · ${verdict(workDate, ex.day, pick.id, type, ex.reps_range, ex.step)}`));
+    h('div', { class: 'sets' }, lines)];
+  if (missing.length) return card(head, ...body, button('Tick all sets', () => tick(ex, pick, missing, fields)));
+  return fold(`${workDate}|${ex.id}`, { class: 'card finished' },
+    [h('strong', null, `✓ ${pick.name}`), h('small', null, `${done.length} sets done · ${verdict(workDate, ex.day, pick.id, type, ex.reps_range, ex.step)}`)], head, ...body);
 }
 
 function weekLine() {
@@ -262,7 +304,8 @@ function weekLine() {
     const v = verdict(s.date, s.routine_day, s.exercise_id, ex.field_type, ex.reps_range).split(/,| · /)[0].replace(' than last time', '').replace(' as last time', '').replace(' last time', '');
     count[v] = (count[v] || 0) + 1;
   });
-  return Object.entries(count).map(([k, v]) => `${v} ${k.toLowerCase()}`).join(' · ');
+  const words = { 'First log': 'first time', Better: 'better', Same: 'same', 'A bit under': 'a bit under', 'New best': 'new best', 'Welcome back': 'after a break' };
+  return Object.entries(count).map(([k, v]) => `${words[k] || k}: ${v}`).join(' · ');
 }
 
 const statusSelect = () => {
@@ -291,6 +334,24 @@ function openWorkout(date) {
 const goal = id => Number(find('Settings', id)?.value || { protein: 120, kcal: 2150 }[id]);
 const proteinParts = date => Math.min(5, Math.floor(5 * V3.foodTotals(data.Meals, date).protein / goal('protein')));
 const round1 = n => String(Math.round(n * 10) / 10);
+
+const resting = d => !!d?.status && d.status !== 'Attended';
+const weekdayName = day => ({ Sun: 'Sunday', Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday', Sat: 'Saturday' })[day];
+
+function weekCard(now, withCost = true) {
+  const w = V3.week(data.Days, V3.monday(now), target());
+  const left = Math.max(0, w.target - w.visits);
+  const streak = V3.streak(data.Days, now, target());
+  const cost = V3.cost(data.Memberships, data.Days);
+  const dots = h('div', { class: 'dots', role: 'img', 'aria-label': `${w.visits} of ${w.target} visits` },
+    Array.from({ length: Math.max(w.target, w.visits) }, (_, i) => h('span', { class: i < w.visits ? 'on' : '' })));
+  return card(
+    h('div', { class: 'row' }, h('div', { class: 'grow' }, h('p', { class: 'big' }, `${w.visits} of ${w.target}`), h('small', null, 'visits this week')),
+      streak ? h('span', { class: 'tag' }, `${streak}-week streak`) : null),
+    dots,
+    muted(!w.target ? 'No target this week' : left ? `${left} ${left === 1 ? 'visit' : 'visits'} to go` : 'Week target met'),
+    withCost && cost && cost.each != null ? muted(cost.toGo ? `₹${Math.round(cost.each)} a visit · ${cost.toGo} more to reach ₹100` : `₹${Math.round(cost.each)} a visit · you beat ₹100`) : null);
+}
 
 function openDiet(date) {
   foodDate = date;
@@ -325,28 +386,52 @@ function barChart(title, items) {
   const w = 320 / items.length, y = v => 110 - 92 * v / max;
   const chart = svg('svg', { viewBox: '0 0 320 128', class: 'chart', role: 'img', 'aria-label': `${title}: ${items.map(i => `${i.label} ${i.value}`).join(', ')}` },
     ...items.flatMap((i, n) => [
-      svg('rect', { class: 'bar', x: n * w + 2, y: y(i.value), width: w - 4, height: Math.max(0, 110 - y(i.value)), rx: 3 }),
+      svg('rect', { class: n === items.length - 1 ? 'bar current' : 'bar', x: n * w + 2, y: y(i.value), width: w - 4, height: Math.max(0, 110 - y(i.value)), rx: 3 }),
       i.goal ? svg('line', { class: 'goal', x1: n * w + 1, x2: (n + 1) * w - 1, y1: y(i.goal), y2: y(i.goal) }) : null,
-      n % 3 === 2 ? svg('text', { x: n === items.length - 1 ? 320 : n * w + w / 2, y: 124, 'text-anchor': n === items.length - 1 ? 'end' : 'middle' }, i.label) : null,
-      n === items.length - 1 ? svg('text', { x: n * w + w / 2, y: y(Math.max(i.value, i.goal || 0)) - 4, 'text-anchor': 'middle' }, String(i.value)) : null,
+      svg('text', { x: n * w + w / 2, y: 124, 'text-anchor': 'middle' }, n === items.length - 1 ? 'now' : i.label.split(' ')[0]),
+      i.value ? svg('text', { x: n * w + w / 2, y: y(Math.max(i.value, i.goal || 0)) - 4, 'text-anchor': 'middle' }, String(i.value)) : null,
       svg('rect', { x: n * w, y: 0, width: w, height: 128, fill: 'transparent', onclick: () => toast(`${i.label}: ${i.value}${i.goal !== undefined ? ` of ${i.goal}` : ''}`) }),
     ]));
-  return card(h('h2', null, title), chart);
+  return card(h('h2', null, title), items.some(i => i.value) ? chart : muted('No visits in these weeks yet'));
 }
 
+// Points are placed by date, so a gap in logging looks like a gap.
 function lineChart(title, points, unitName) {
-  if (!points.length) return card(h('h2', null, title), muted('Nothing logged yet'));
+  if (points.length < 2) return card(h('h2', null, title), muted(points.length ? `${points[0].value} ${unitName} on ${points[0].label}. A trend appears after the next entry.` : 'Nothing logged yet'));
   const values = points.map(p => p.value), min = Math.min(...values), max = Math.max(...values);
-  const x = i => points.length === 1 ? 160 : 8 + 304 * i / (points.length - 1);
+  const t = p => V3.parse(p.date).getTime(), t0 = t(points[0]), span = t(points.at(-1)) - t0 || 1;
+  const x = p => 40 + 270 * (t(p) - t0) / span;
   const y = v => max === min ? 60 : 96 - 72 * (v - min) / (max - min);
   const chart = svg('svg', { viewBox: '0 0 320 128', class: 'chart', role: 'img', 'aria-label': `${title}: ${points.map(p => `${p.label} ${p.value} ${unitName}`).join(', ')}` },
-    svg('polyline', { class: 'trace', points: values.map((v, i) => `${x(i)},${y(v)}`).join(' ') }),
-    ...points.flatMap((p, i) => [svg('circle', { class: 'dot', cx: x(i), cy: y(p.value), r: 5 }),
-      svg('circle', { cx: x(i), cy: y(p.value), r: 16, fill: 'transparent', onclick: () => toast(`${p.label}: ${p.value} ${unitName}`) })]),
-    points.length > 1 ? svg('text', { x: 8, y: 124 }, points[0].label) : null,
-    svg('text', { x: 312, y: 124, 'text-anchor': 'end' }, points.at(-1).label),
-    svg('text', { x: 312, y: 14, 'text-anchor': 'end' }, `latest ${values.at(-1)} ${unitName}${min === max ? '' : ` · range ${min}–${max}`}`));
-  return card(h('h2', null, title), chart);
+    ...(max === min ? [min] : [min, max]).flatMap(v => [svg('line', { class: 'axis', x1: 40, x2: 312, y1: y(v), y2: y(v) }), svg('text', { x: 34, y: y(v) + 4, 'text-anchor': 'end' }, round1(v))]),
+    svg('polyline', { class: 'trace', points: points.map(p => `${x(p)},${y(p.value)}`).join(' ') }),
+    ...points.flatMap(p => [svg('circle', { class: 'dot', cx: x(p), cy: y(p.value), r: 4 }),
+      svg('circle', { cx: x(p), cy: y(p.value), r: 14, fill: 'transparent', onclick: () => toast(`${p.label}: ${round1(p.value)} ${unitName}`) })]),
+    svg('text', { x: 40, y: 124 }, points[0].label),
+    svg('text', { x: 312, y: 124, 'text-anchor': 'end' }, points.at(-1).label));
+  return card(h('h2', null, title), muted(`Latest ${round1(values.at(-1))} ${unitName}`), chart);
+}
+
+const legend = () => h('div', { class: 'legend' }, [['visit', 'Visit'], ['miss', 'Lazy'], ['excused', 'Excused'], ['off', 'Off'], ['blank', 'Not logged']].map(([c, t]) => h('span', null, h('i', { class: c }), t)));
+
+// 26 weeks, one column each, Monday at the top.
+function heatmap(now) {
+  const start = V3.addDays(V3.monday(now), -7 * 25);
+  const cells = [];
+  let month = '';
+  for (let week = 0; week < 26; week++) {
+    const first = V3.addDays(start, week * 7);
+    const name = pretty(V3.addDays(first, 6), { month: 'short' });
+    const crowded = week === 0 && pretty(V3.addDays(first, 13), { month: 'short' }) !== name;
+    if (name !== month && week < 25 && !crowded) { month = name; cells.push(svg('text', { x: week * 12, y: 9 }, name)); }
+    for (let i = 0; i < 7; i++) {
+      const d = V3.addDays(first, i);
+      if (d > now) continue;
+      const day = find('Days', d);
+      cells.push(svg('rect', { class: dayClass(day) || 'blank', x: week * 12, y: 14 + i * 12, width: 10, height: 10, rx: 2, onclick: () => toast(`${pretty(d)}: ${day?.status || 'not logged'}`) }));
+    }
+  }
+  return card(h('h2', null, 'Last 26 weeks'), svg('svg', { viewBox: '0 0 312 98', class: 'chart heat', role: 'img', 'aria-label': 'Attendance heatmap; open Calendar for each day' }, ...cells), legend());
 }
 
 async function importFile(input) {
@@ -356,13 +441,15 @@ async function importFile(input) {
   try {
     changes = JSON.parse(await file.text()).changes;
     if (!changes.every(c => V3.TABS[c.tab] && c.row.id && c.row.updatedAt)) throw new Error();
-  } catch (e) { return toast('That is not a V3 history file'); }
+  } catch (e) { return toast('That is not a history file'); }
   const known = new Set(Object.keys(V3.TABS).flatMap(t => data[t].map(r => `${t}|${r.id}`)));
   const added = changes.filter(c => !known.has(V3.key(c)));
   await run('outbox', 'readwrite', s => { added.forEach(c => s.put(c, V3.key(c))); });
   outbox = outbox.concat(added);
   refresh();
   input.blur();
+  local.imported = true;
+  await put('local', local);
   toast(`Rows added: ${added.length}`);
   render();
   sync();
@@ -383,7 +470,7 @@ function weightField(date) {
 const screens = {
   setup() {
     const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone || ['localhost', '127.0.0.1'].includes(location.hostname);
-    if (!installed) return ['V3', [card(h('h2', null, 'Install first'), muted('Tap Share, then Add to Home Screen, and open V3 from its icon. Set-up is saved only there.'))]];
+    if (!installed) return ['CoreStack', [muted('Stack your days.'), card(h('h2', null, 'Install first'), muted('Tap Share, then Add to Home Screen, and open CoreStack from its icon. Set-up is saved only there.'))]];
     const url = h('input', { type: 'url', autocomplete: 'off', required: true });
     const secret = h('input', { type: 'password', autocomplete: 'off', required: true });
     const form = h('form', { class: 'card', onsubmit: async e => {
@@ -398,14 +485,18 @@ const screens = {
   },
 
   home() {
-    const now = today(), weekNow = V3.week(data.Days, V3.monday(now), target());
-    const cost = V3.cost(data.Memberships, data.Days);
-    const average = V3.weightAverage(data.Weight, now);
+    const now = today();
     workDate = now;
-    const list = exercises(dayDone(now)).filter(e => !e.optional);
+    const day = find('Days', now);
+    const rest = resting(day);
+    const routine = dayDone(now);
+    const list = exercises(routine).filter(e => !e.optional);
     const exDone = list.filter(e => handled(now, e)).length;
-    const stat = (label, value, note) => card(h('small', null, label), h('p', { class: 'big' }, value), note ? h('small', null, note) : null);
+    const finished = local.finished[now] || (list.length > 0 && exDone === list.length);
     const content = contentToday();
+    const closed = find('FoodDays', now)?.done === '1';
+    const weighed = find('Weight', now);
+    const left = [!rest && list.length && !finished && 'workout', !closed && 'close diet', content.total > content.done && `${content.total - content.done} ${content.total - content.done === 1 ? 'task' : 'tasks'}`, !weighed && 'weigh-in'].filter(Boolean);
     const tile = (name, note, done, total, onclick) => button([ring(done, total), h('strong', null, name), h('small', null, note)], onclick);
 
     // One blank past day is asked about per day, from the cut-over date.
@@ -413,21 +504,25 @@ const screens = {
     let blank;
     if (cutover && local.asked !== now) for (let d = cutover; d < now; d = V3.addDays(d, 1)) if (!find('Days', d)?.status) { blank = d; break; }
 
-    const kg = h('input', { inputmode: 'decimal', placeholder: 'Today’s weight, kg', 'aria-label': 'Today’s weight in kg', value: find('Weight', now)?.kg || '' });
+    const answer = async status => { workDate = blank; await markDay({ status, status_source: 'manual' }); local.asked = now; await put('local', local); render(); };
+    const average = V3.weightAverage(data.Weight, now);
+    const kg = h('input', { inputmode: 'decimal', placeholder: 'Today’s weight, kg', 'aria-label': 'Today’s weight in kg', value: weighed?.kg || '' });
     const strip = h('div', { class: 'strip' }, [-6, -5, -4, -3, -2, -1, 0].map(n => V3.addDays(now, n)).map(d => dayCell(d, `${V3.dayName(d)[0]} ${V3.parse(d).getDate()}`, () => openWorkout(d))));
+    strip.childNodes.forEach((cell, n) => { const d = V3.addDays(now, n - 6); if (!find('Days', d)?.status) cell.classList.add('blank'); });
+    const next = rest || !list.length ? null
+      : button(finished ? 'View today’s workout' : exDone || worked(now) ? `Resume workout · ${exDone} of ${list.length}` : `Start ${weekdayName(routine)} workout`, () => openWorkout(now), { class: finished ? 'wide' : 'primary wide' });
     return [pretty(now), [
       strip,
-      blank ? card(h('h2', null, `What happened on ${pretty(blank)}?`), h('select', { 'aria-label': 'Day status', onchange: async e => {
-        if (!e.target.value) return; e.target.blur(); workDate = blank; await markDay({ status: e.target.value, status_source: 'manual' }); local.asked = now; await put('local', local); render();
-      } }, ['', ...V3.STATUSES].map(s => h('option', { value: s }, s || 'Choose')))) : null,
+      blank ? card(h('h2', null, `What happened on ${pretty(blank)}?`),
+        h('div', { class: 'choices' }, (V3.dayName(blank) === 'Sun' ? ['Weekly Off', 'Attended', 'Lazy'] : ['Attended', 'Lazy', 'Weekly Off']).map(s => button(s, () => answer(s)))),
+        h('select', { 'aria-label': 'Day status', onchange: e => { if (e.target.value) { e.target.blur(); answer(e.target.value); } } }, ['', ...V3.STATUSES].map(s => h('option', { value: s }, s || 'Something else…')))) : null,
+      h('p', { class: 'lead' }, left.length ? `Left today: ${left.join(' · ')}` : 'All done for today', rest ? ` (marked ${day.status})` : !list.length ? ' (rest day)' : ''),
+      next,
       h('div', { class: 'tiles' },
-        tile('Workout', list.length ? `${exDone} of ${list.length}` : 'Rest day', exDone, list.length, () => openWorkout(now)),
-        tile('Diet', `${Math.round(V3.foodTotals(data.Meals, now).protein)} g protein`, proteinParts(now), 5, () => openDiet(now)),
+        tile('Workout', rest ? day.status : list.length ? `${exDone} of ${list.length}` : 'Rest day', rest ? 0 : exDone, rest ? 0 : list.length, () => openWorkout(now)),
+        tile('Diet', closed ? 'Day done' : `${Math.round(V3.foodTotals(data.Meals, now).protein)} g protein`, closed ? 5 : proteinParts(now), 5, () => openDiet(now)),
         tile('Content', content.total ? `${content.done} of ${content.total}` : 'Nothing due', content.done, content.total, () => { screen = 'content'; render(); scrollTo(0, 0); })),
-      h('div', { class: 'stats' },
-        stat('This week', `${weekNow.visits}/${weekNow.target}`, 'visits'),
-        stat('Streak', String(V3.streak(data.Days, now, target())), 'weeks'),
-        stat('Cost/visit', cost?.each != null ? `₹${Math.round(cost.each)}` : '—', cost?.each != null ? (cost.each <= 100 ? 'beats ₹100' : 'above ₹100') : '')),
+      weekCard(now),
       card(h('div', { class: 'row' }, h('div', { class: 'grow' }, kg), button('Save weight', async () => {
         const value = kg.value.trim().replace(',', '.');
         if (!(Number(value) >= 30 && Number(value) <= 250)) return toast('Enter a weight in kg');
@@ -443,16 +538,31 @@ const screens = {
     const count = main.filter(e => handled(workDate, e)).length;
     const line = weekLine();
     return [pretty(workDate), [
-      card(
+      main.length ? h('div', { class: 'progress' }, h('small', null, count === main.length ? 'All exercises done' : `${count} of ${main.length} exercises`), bar(count, main.length, 'Workout progress')) : muted('No exercises for this day'),
+      resting(d) ? muted(`Marked ${d.status}. Ticking a set keeps that; change it under Day options.`) : null,
+      muted(`${weekdayName(routineDay)} · ${main.length} exercises${list.length > main.length ? ` + ${list.length - main.length} optional` : ''}`),
+      ...main.map(exerciseCard),
+      list.length > main.length ? fold('optional', {}, `Optional exercises (${list.length - main.length})`, ...list.filter(e => e.optional).map(exerciseCard)) : null,
+      fold('options', { class: 'card' }, 'Day options: routine, status, off-gym',
         h('label', null, 'Routine', h('select', { onchange: e => { e.target.blur(); routineDay = e.target.value; render(); } },
-          V3.DAYS.map(x => h('option', { value: x, selected: x === routineDay }, x === 'Sun' ? 'Sunday (rest)' : x)))),
+          V3.DAYS.map(x => h('option', { value: x, selected: x === routineDay }, x === 'Sun' ? 'Sunday (rest)' : weekdayName(x))))),
         statusSelect(),
         button('Not at the gym (home or hotel)', async () => { await markDay({ off_gym: d?.off_gym === '1' ? '' : '1' }); render(); }, { 'aria-pressed': String(d?.off_gym === '1') })),
-      main.length ? muted(count === main.length || local.finished[workDate] ? 'Workout finished' : `${count} of ${main.length} exercises`) : muted('No exercises for this day'),
       workDate < today() ? card(h('div', { class: 'row' }, h('div', { class: 'grow' }, weightField(workDate)), button('Diet for this day', () => openDiet(workDate)))) : null,
-      ...list.map(exerciseCard),
       line ? card(h('small', null, 'This week'), h('p', null, line)) : null,
-      list.length ? button('Finish', async () => { local.finished[workDate] = true; await put('local', local); screen = 'home'; render(); scrollTo(0, 0); }, { class: 'primary' }) : null,
+      list.length ? button('Finish workout', async () => { local.finished[workDate] = true; await put('local', local); screen = 'summary'; render(); scrollTo(0, 0); }, { class: 'primary' }) : null,
+    ]];
+  },
+
+  summary() {
+    const done = exercises(routineDay).map(ex => ({ ex, pick: chosen(ex) })).filter(x => setsOn(workDate, x.ex.day, x.pick.id).length);
+    const sets = rows('Sets').filter(s => s.date === workDate).length;
+    return ['Workout summary', [
+      h('div', { class: 'stats two' }, card(h('small', null, 'Exercises'), h('p', { class: 'big' }, String(done.length))), card(h('small', null, 'Sets'), h('p', { class: 'big' }, String(sets)))),
+      done.length ? card(...done.map(({ ex, pick }) => h('div', null, h('p', null, pick.name), h('small', null, verdict(workDate, ex.day, pick.id, ex.field_type, ex.reps_range, ex.step))))) : muted('No sets ticked yet'),
+      weekCard(today()),
+      button('Done', () => { screen = 'home'; render(); scrollTo(0, 0); }, { class: 'primary' }),
+      button('Back to the workout', () => { screen = 'workout'; render(); }),
     ]];
   },
 
@@ -461,11 +571,19 @@ const screens = {
     const shift = n => { const d = V3.parse(month); d.setMonth(d.getMonth() + n); month = V3.iso(d); render(); };
     const cells = [];
     for (let i = 0; i < (V3.parse(month).getDay() + 6) % 7; i++) cells.push(h('span'));
-    for (let d = month; d.slice(0, 7) === month.slice(0, 7); d = V3.addDays(d, 1)) cells.push(dayCell(d, String(V3.parse(d).getDate()), () => openWorkout(d)));
+    for (let d = month; d.slice(0, 7) === month.slice(0, 7); d = V3.addDays(d, 1)) {
+      const cell = dayCell(d, String(V3.parse(d).getDate()), () => openWorkout(d));
+      if (d <= today() && !find('Days', d)?.status) cell.classList.add('blank');
+      cells.push(cell);
+    }
+    const inMonth = rows('Days').filter(d => d.date.slice(0, 7) === month.slice(0, 7));
+    const visits = inMonth.filter(V3.isVisit).length, lazy = inMonth.filter(d => d.status === 'Lazy').length;
     return [pretty(month, { month: 'long', year: 'numeric' }), [
       h('div', { class: 'row' }, button('‹ Earlier', () => shift(-1)), h('span', { class: 'grow' }), button('Later ›', () => shift(1))),
+      h('p', { class: 'lead' }, `${visits} ${visits === 1 ? 'visit' : 'visits'} · ${lazy} lazy`),
       card(h('div', { class: 'grid' }, ['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(x => h('small', null, x)), cells)),
-      muted('Green visit · red lazy · blue unwell, away or closed · grey rest or not at the gym. W workout, D diet day done, C content done. Tap a day to view or fill it in.'),
+      legend(),
+      muted('W workout, D diet day done, C content done. Tap a day to view or fill it in.'),
     ]];
   },
 
@@ -478,6 +596,7 @@ const screens = {
     const name = kept('name', 'text', 'Meal, e.g. dal'), qty = kept('qty', 'decimal', 'Quantity', '1'), per = kept('unit', 'text', 'Unit, e.g. roti');
     const kcal = kept('kcal', 'decimal', 'Total kcal'), protein = kept('protein', 'decimal', 'Total protein, g');
     const keep = h('input', { type: 'checkbox', checked: true });
+    const field = (text, el) => h('label', { class: 'grow' }, text, el);
     const number = field => Number(field.value.trim().replace(',', '.'));
     const form = h('form', { class: 'card', onsubmit: async e => {
       e.preventDefault();
@@ -491,46 +610,50 @@ const screens = {
       mealDraft = {};
       form.reset();
       await addMeal(meal, n, per.value.trim(), k, p);
-    } }, h('h2', null, 'New meal'), name, h('div', { class: 'row' }, qty, per), h('div', { class: 'row' }, kcal, protein),
+    } }, h('h2', null, 'New meal'), field('Meal', name), h('div', { class: 'row' }, field('Quantity', qty), field('Unit', per)), h('div', { class: 'row' }, field('Total kcal', kcal), field('Protein, g', protein)),
       h('label', { class: 'row' }, keep, 'Save for one-tap repeats'), h('button', { class: 'primary' }, 'Add meal'));
     return ['Diet', [
       h('label', null, 'Day', h('input', { type: 'date', value: foodDate, max: today(), onchange: e => { if (e.target.value && e.target.value <= today()) { foodDate = e.target.value; e.target.blur(); render(); } } })),
-      card(h('div', { class: 'row' }, ring(proteinParts(foodDate), 5), h('div', { class: 'grow' },
-        h('p', { class: 'big' }, `${Math.round(sum.protein)} / ${goal('protein')} g`), muted(`protein · ${Math.round(sum.kcal)} of ${goal('kcal')} kcal`))),
+      card(h('p', { class: 'big' }, `${Math.round(sum.protein)} / ${goal('protein')} g`), muted('protein'), bar(sum.protein, goal('protein'), 'Protein against target'),
+        muted(`${Math.round(sum.kcal)} of ${goal('kcal')} kcal`), bar(sum.kcal, goal('kcal'), 'Calories against target'),
         button(closed ? 'Day done ✓' : 'Day done', async () => { await save('FoodDays', foodDate, { date: foodDate, done: closed ? '' : '1' }); render(); }, { 'aria-pressed': String(closed) })),
       meals.length ? card(...meals.map(m => h('div', { class: 'row' }, h('div', { class: 'grow' }, h('p', null, m.name), h('small', null, `${m.qty} ${m.unit} · ${m.kcal} kcal · ${m.protein_g} g`)),
-        button('Remove', async () => { await save('Meals', m.id, { deleted: '1' }); render(); })))) : muted('Nothing logged for this day'),
+        button('Remove', () => remove('Meals', m.id))))) : muted('Nothing logged for this day'),
       rows('SavedMeals').length ? card(h('h2', null, 'Saved meals'), ...rows('SavedMeals').sort((a, b) => a.name.localeCompare(b.name)).map(m => {
         const count = input('decimal', 'Quantity', { value: '1' });
         return h('div', { class: 'row' }, h('div', { class: 'grow' }, h('p', null, m.name), h('small', null, `per ${m.portion || 'portion'}: ${m.kcal} kcal · ${m.protein_g} g`)),
           h('div', { class: 'qty' }, count),
           button('Add', () => { const n = number(count); if (!(n > 0)) return toast('Enter a quantity'); count.blur(); addMeal(m.name, n, m.portion, n * m.kcal, n * m.protein_g); }, { 'aria-label': `Add ${m.name}` }));
       })) : null,
-      form,
+      rows('SavedMeals').length ? fold('newmeal', {}, 'Add a new meal', form) : form,
     ]];
   },
 
   content() {
     const now = today();
-    const task = h('input', { placeholder: 'What needs doing?', 'aria-label': 'Task', maxlength: '200' });
+    const task = h('input', { placeholder: 'What needs doing?', 'aria-label': 'Task', maxlength: '200', value: taskDraft, oninput: e => { taskDraft = e.target.value; } });
     const when = h('input', { type: 'date', value: now, 'aria-label': 'Date' });
     const all = rows('Todos').sort((a, b) => a.date.localeCompare(b.date));
     const line = t => h('div', { class: 'row' },
-      button('✓', async () => { await save('Todos', t.id, { done_date: t.done_date ? '' : now }); render(); }, { 'aria-pressed': String(!!t.done_date), 'aria-label': `${t.task} done` }),
+      button('✓', async () => { await save('Todos', t.id, { done_date: t.done_date ? '' : now }); render(); }, { class: 'check', 'aria-pressed': String(!!t.done_date), 'aria-label': `${t.task} done` }),
       h('div', { class: 'grow' }, h('p', { class: t.done_date ? 'done' : '' }, t.task), h('small', null, `${pretty(t.date)}${!t.done_date && t.date < now ? ' · carried over' : ''}`)),
-      button('Remove', async () => { await save('Todos', t.id, { deleted: '1' }); render(); }));
+      button('Remove', () => remove('Todos', t.id)));
     const group = (title, list) => list.length ? card(h('h2', null, title), ...list.map(line)) : null;
+    const open = all.filter(t => !t.done_date && t.date <= now);
     return ['Content', [
+      group('To do', open) || card(muted('Nothing to do today')),
       h('form', { class: 'card', onsubmit: async e => {
         e.preventDefault();
         if (!task.value.trim() || !when.value) return toast('Write a task and pick a date');
         document.activeElement.blur();
         const entry = { date: when.value, task: task.value.trim(), done_date: '' };
-        e.target.reset();
+        const sent = e.target;
         await save('Todos', crypto.randomUUID(), entry);
+        taskDraft = '';
+        sent.reset();
+        task.value = task.defaultValue = '';
         render();
       } }, task, when, h('button', { class: 'primary' }, 'Add')),
-      group('To do', all.filter(t => !t.done_date && t.date <= now)),
       group('Coming up', all.filter(t => !t.done_date && t.date > now)),
       group('Done in the last 7 days', all.filter(t => t.done_date && t.done_date >= V3.addDays(now, -6)).reverse()),
     ]];
@@ -538,38 +661,46 @@ const screens = {
 
   dashboard() {
     const now = today(), start = V3.monday(now);
-    const weekNow = V3.week(data.Days, start, target());
     const cost = V3.cost(data.Memberships, data.Days);
     const average = V3.weightAverage(data.Weight, now);
     const food = V3.foodAverage(data.Meals, data.FoodDays, now);
     const stat = (label, value, note) => card(h('small', null, label), h('p', { class: 'big' }, value), h('small', null, note));
     const weeks = Array.from({ length: 12 }, (_, i) => V3.addDays(start, -7 * (11 - i)));
     const label = d => pretty(d, { day: 'numeric', month: 'short' });
-    const heat = [];
-    for (let d = weeks[0]; d <= V3.addDays(start, 6); d = V3.addDays(d, 1)) heat.push(h('span', { class: d > now ? '' : dayClass(find('Days', d)), title: `${label(d)} ${find('Days', d)?.status || ''}` }));
+    const firstDay = rows('Days').map(d => d.date).sort()[0];
+    // Full weeks only, so a part-week never drags the average down.
+    const average4 = from => Array.from({ length: 4 }, (_, i) => V3.week(data.Days, V3.addDays(start, -7 * (from + i)), target()).visits).reduce((a, b) => a + b, 0) / 4;
+    const tracked = firstDay ? Math.floor((V3.parse(start) - V3.parse(V3.monday(firstDay))) / 6048e5) - (V3.dayName(firstDay) === 'Mon' ? 0 : 1) : 0;
     const names = new Map(rows('Routine').flatMap(r => [[r.exercise_id, r.name], ...(r.swap ? [[V3.slug(r.swap), r.swap]] : [])]));
-    const ids = [...new Set(rows('Sets').map(s => s.exercise_id))].sort();
-    const picked = ids.includes(screens.exercise) ? screens.exercise : ids[0];
-    const sample = rows('Sets').find(s => s.exercise_id === picked) || {};
-    const measure = ['weight', 'assistance', 'seconds', 'reps', 'steps', 'minutes'].find(f => sample[f]) || 'reps';
-    const best = measure === 'assistance' ? Math.min : Math.max;
-    const strength = picked ? V3.sessions(data.Sets, picked, '9999').map(sets => ({ label: label(sets[0].date), value: best(...sets.map(s => Number(s[measure]) || 0)) })) : [];
+    const lines = V3.strength(data.Sets);
+    const recent = [...lines].sort((a, b) => b.points.at(-1).date.localeCompare(a.points.at(-1).date));
+    const picked = lines.find(l => l.id === screens.exercise) || recent[0];
+    const row = l => button([
+      h('span', null, names.get(l.id) || l.id),
+      h('small', null, `${l.latest} ${unit[l.measure]} · best ${l.best}${l.latest !== l.first ? ` · ${l.latest > l.first ? '+' : ''}${Math.round((l.latest - l.first) * 10) / 10} since start` : ''}`)],
+      () => { screens.exercise = l.id; render(); }, { class: 'line', 'aria-pressed': String(l === picked) });
+    const days = cost && cost.end >= now ? Math.round((V3.parse(cost.end) - V3.parse(now)) / 864e5) : null;
     return ['Dashboard', [
+      weekCard(now, false),
+      cost ? card(h('h2', null, 'Membership value'),
+        h('p', { class: 'big' }, cost.each != null ? `₹${Math.round(cost.each)} a visit` : 'No visits yet'),
+        bar(cost.visits, cost.goal, 'Visits towards ₹100 each'),
+        muted(cost.toGo ? `${cost.visits} of ${cost.goal} visits to reach ₹100 each` : `${cost.visits} visits. ₹100 beaten`),
+        days != null && cost.toGo && Math.ceil(cost.toGo / Math.max(1, Math.ceil(days / 7))) <= target() ? muted(`About ${Math.ceil(cost.toGo / Math.max(1, Math.ceil(days / 7)))} visits a week gets you there`) : null,
+        days != null ? muted(`${days} days left, to ${pretty(cost.end, { day: 'numeric', month: 'short', year: 'numeric' })}`) : muted('Membership has ended')) : null,
       h('div', { class: 'stats' },
-        stat('This week', `${weekNow.visits}/${weekNow.target}`, 'visits'),
-        stat('Streak', String(V3.streak(data.Days, now, target())), 'weeks'),
-        stat('Cost/visit', cost?.each != null ? `₹${Math.round(cost.each)}` : '—', cost?.each != null ? (cost.each <= 100 ? 'beats ₹100' : 'above ₹100') : 'no visits'),
-        stat('All visits', String(rows('Days').filter(V3.isVisit).length), 'since start'),
+        stat('This month', String(rows('Days').filter(d => V3.isVisit(d) && d.date.slice(0, 7) === now.slice(0, 7)).length), 'visits'),
         stat('Weight', average ? average.toFixed(1) : '—', 'kg, 7-day'),
-        stat('Protein', food ? String(Math.round(food.protein)) : '—', food ? `g · ${Math.round(food.kcal)} kcal` : 'no full days')),
-      barChart('Visits each week', weeks.map(w => { const v = V3.week(data.Days, w, target()); return { label: label(w), value: v.visits, goal: rows('Days').some(d => d.date <= V3.addDays(w, 6)) ? v.target : 0 }; })),
-      muted('The white line is that week’s target.'),
-      card(h('h2', null, 'Last 12 weeks'), h('div', { class: 'heat', role: 'img', 'aria-label': 'Attendance heatmap, Monday at the top; open Calendar for each day' }, heat), muted('Green visit · red lazy · blue excused · grey off')),
-      lineChart('Weight, 90 days', rows('Weight').filter(w => w.date >= V3.addDays(now, -89)).sort((a, b) => a.date.localeCompare(b.date)).map(w => ({ label: label(w.date), value: Number(w.kg) })), 'kg'),
-      barChart('Sets each week', weeks.map(w => ({ label: label(w), value: rows('Sets').filter(s => s.date >= w && s.date <= V3.addDays(w, 6)).length }))),
-      picked ? card(h('h2', null, 'Strength'), h('select', { 'aria-label': 'Exercise', onchange: e => { screens.exercise = e.target.value; e.target.blur(); render(); } },
-        ids.map(id => h('option', { value: id, selected: id === picked }, names.get(id) || id)))) : null,
-      picked ? lineChart(`${measure === 'assistance' ? 'Least assistance' : 'Best set'}: ${names.get(picked) || picked}`, strength, unit[measure]) : null,
+        stat('Protein', food ? String(Math.round(food.protein)) : '—', food ? `of ${goal('protein')} g` : 'close a day')),
+      card(h('h2', null, 'Consistency'),
+        tracked >= 4 ? muted(`${average4(1).toFixed(1)} visits a week over the last 4 full weeks${tracked >= 8 ? `, ${average4(5).toFixed(1)} in the 4 before` : ''}`) : muted('A 4-week average appears after 4 full weeks'),
+        ...barChart('Visits each week', weeks.map(w => { const v = V3.week(data.Days, w, target()); return { label: label(w), value: v.visits, goal: firstDay && firstDay <= V3.addDays(w, 6) ? v.target : 0 }; })).childNodes,
+        h('small', null, `${rows('Days').filter(V3.isVisit).length} visits in all · bars are labelled by week start · white line is the target`)),
+      picked ? lineChart(`${picked.measure === 'assistance' ? 'Least assistance' : 'Best set'}: ${names.get(picked.id) || picked.id}`, picked.points.map(p => ({ ...p, label: label(p.date) })), unit[picked.measure]) : null,
+      picked ? card(h('h2', null, 'Strength'), ...recent.slice(0, 5).map(row), recent.length > 5 ? fold('lifts', {}, `All exercises (${recent.length})`, ...recent.slice(5).map(row)) : null)
+        : card(h('h2', null, 'Strength'), muted('Appears after your first logged workout')),
+      lineChart('Weight, 90 days', rows('Weight').filter(w => w.date >= V3.addDays(now, -89)).sort((a, b) => a.date.localeCompare(b.date)).map(w => ({ date: w.date, label: label(w.date), value: Number(w.kg) })), 'kg'),
+      heatmap(now),
     ]];
   },
 
@@ -585,32 +716,53 @@ const screens = {
       card(h('h2', null, 'Daily targets'), ...[['protein', 'Protein, g (120 or more)', 120], ['kcal', 'Calories, kcal (1,700 or more)', 1700]].map(([id, label, min]) => {
         const field = h('input', { inputmode: 'numeric', value: String(goal(id)) });
         return h('div', { class: 'row' }, h('div', { class: 'grow' }, h('label', null, label, field)), button('Save', async () => {
-          if (!(Number(field.value) >= min)) return toast(`At least ${min}`);
+          if (!(Number(field.value) >= min && Number(field.value) <= 10000)) return toast(`Enter ${min} to 10000`);
           field.blur(); field.defaultValue = field.value; await save('Settings', id, { value: String(Number(field.value)) }); toast('Saved'); render();
         }));
       })),
-      card(h('h2', null, 'Import v2 history'), h('input', { type: 'file', accept: '.json,application/json', 'aria-label': 'History file', onchange: e => importFile(e.target) }), muted('Once only. Adds what is missing and never overwrites.')),
-      card(button('Sync now', sync, { class: 'primary' }), button('Export a copy', () => {
-        const file = new File([JSON.stringify({ data, unsent: outbox }, null, 1)], `v3-export-${today()}.json`, { type: 'application/json' });
+      card(h('h2', null, 'Your data'), muted(local.synced ? `Last saved to the Sheet ${new Date(local.synced).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · ${outbox.length} waiting` : 'Not saved to the Sheet yet'),
+        button('Sync now', sync), button('Export a copy', () => {
+        const file = new File([JSON.stringify({ data, unsent: outbox }, null, 1)], `corestack-export-${today()}.json`, { type: 'application/json' });
         if (navigator.canShare?.({ files: [file] })) return navigator.share({ files: [file] }).catch(() => {});
         h('a', { href: URL.createObjectURL(file), download: file.name }).click();
       })),
+      local.imported ? null : fold('import', { class: 'card' }, 'Import v2 history', h('input', { type: 'file', accept: '.json,application/json', 'aria-label': 'History file', onchange: e => importFile(e.target) }), muted('Once only. Adds what is missing and never overwrites.')),
+      card(h('h2', null, `CoreStack, version ${VERSION}`), button('Share a report', report), muted('App and phone details and recent errors. No entries, address or secret.')),
       rejected.length ? card(h('h2', null, 'Rejected changes'), rejected.map(c => muted(`${c.tab}: ${c.row.id}`)), muted('Check the phone’s date and time, then edit the entry again.')) : null,
     ]];
   },
 };
 
+// Diagnostics for fixing a fault: deliberately holds no entries, address or secret.
+function report() {
+  const probe = h('div', { class: 'probe' });
+  document.body.append(probe);
+  const insets = getComputedStyle(probe);
+  const info = { version: VERSION, when: new Date().toISOString(), device: navigator.userAgent, standalone: !!navigator.standalone,
+    viewport: `${innerWidth}x${innerHeight}`, safe: `${insets.paddingTop} ${insets.paddingBottom}`, online: navigator.onLine,
+    worker: !!navigator.serviceWorker?.controller, waiting: outbox.filter(c => !c.rejected).length, rejected: outbox.filter(c => c.rejected).length, synced: local.synced || null, errors };
+  probe.remove();
+  const file = new File([JSON.stringify(info, null, 1)], `corestack-report-${today()}.json`, { type: 'application/json' });
+  if (navigator.canShare?.({ files: [file] })) return navigator.share({ files: [file] }).catch(() => {});
+  h('a', { href: URL.createObjectURL(file), download: file.name }).click();
+}
+
+const ICONS = { home: 'M3 11l9-8 9 8v10h-6v-6H9v6H3z', calendar: 'M4 5h16v16H4zM4 10h16M8 3v4M16 3v4', dashboard: 'M5 20V11M12 20V4M19 20v-6', settings: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 4v6M8 14v6' };
+
 function render() {
   if (!setup) screen = 'setup';
   const [title, children] = screens[screen]();
   $('title').textContent = title;
+  const inner = ['workout', 'diet', 'content', 'summary'].includes(screen);
+  $('back').hidden = !inner;
   $('main').replaceChildren(...children.filter(Boolean));
   $('tabs').hidden = screen === 'setup';
   $('tabs').replaceChildren(...[['home', 'Home'], ['calendar', 'Calendar'], ['dashboard', 'Dashboard'], ['settings', 'Settings']].map(([id, label]) =>
-    button(label, () => { screen = id; render(); scrollTo(0, 0); }, { 'aria-pressed': String(screen === id) })));
+    button([svg('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, svg('path', { d: ICONS[id] })), label], () => { screen = id; render(); scrollTo(0, 0); }, { 'aria-pressed': String(screen === id || (id === 'home' && inner)) })));
   status();
 }
 
+$('back').onclick = () => { screen = 'home'; render(); scrollTo(0, 0); };
 addEventListener('online', sync);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
@@ -625,9 +777,15 @@ if (navigator.serviceWorker) {
 navigator.storage?.persist?.();
 
 (async () => {
-  [setup, snapshot, local] = await Promise.all([get('setup'), get('snapshot'), get('local')]);
-  local = { swap: {}, skip: {}, finished: {}, drafts: {}, ...local };
-  outbox = await run('outbox', 'readonly', s => s.getAll());
+  try {
+    [setup, snapshot, local] = await Promise.all([get('setup'), get('snapshot'), get('local')]);
+    local = { swap: {}, skip: {}, finished: {}, drafts: {}, ...local };
+    outbox = await run('outbox', 'readonly', s => s.getAll());
+  } catch (e) {
+    note(`start: ${e.message}`);
+    $('main').replaceChildren(card(h('h2', null, 'Could not open your saved data'), muted('Nothing has been deleted. Close the app and open it again.'), button('Try again', () => location.reload(), { class: 'primary' })));
+    return;
+  }
   refresh();
   render();
   sync();
