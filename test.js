@@ -93,13 +93,22 @@ const days = books.Days.cells;
 days.push(['', String(Date.now())]);
 assert.ok(post([]).data.Days.every(d => d.id));
 // a column added in a newer version appears by itself, and its values are kept
-books.Routine.cells[0].pop(); // drop the last header (superset)
-assert.ok(!books.Routine.cells[0].includes('superset'));
-post([{ tab: 'Routine', row: { id: 'Mon|x', updatedAt: String(Date.now()), superset: '1' } }]);
-assert.strictEqual(post([]).data.Routine.find(r => r.id === 'Mon|x').superset, '1');
+books.Routine.cells[0].pop(); // drop the last header (note)
+assert.ok(!books.Routine.cells[0].includes('note'));
+post([{ tab: 'Routine', row: { id: 'Mon|x', updatedAt: String(Date.now()), note: 'seat 4' } }]);
+assert.strictEqual(post([]).data.Routine.find(r => r.id === 'Mon|x').note, 'seat 4');
 assert.strictEqual(V3.summary([set(40, 10), set(40, 8)], W), '40 kg × 10, 8');
 assert.strictEqual(V3.summary([set(40, 10), set(42.5, 8)], W), '40 kg × 10, 42.5 kg × 8');
 assert.strictEqual(V3.summary([{ seconds: '30' }, { seconds: '45' }], 'seconds'), '30, 45 seconds');
 // every seeded exercise and swap has a form tip
 post([]).data.Routine.filter(r => r.name).forEach(r => [r.name, r.swap].filter(Boolean).forEach(n => assert.ok(V3.TIPS[V3.slug(n)], `no tip for ${n}`)));
+// only tabs the phone lacks come back
+let all = post([]);
+assert.deepStrictEqual(Object.keys(post([], { revs: all.revs }).data), []);
+let sent = post([{ tab: 'Days', row: { id: '2026-12-20', updatedAt: String(Date.now()), date: '2026-12-20', status: 'Lazy' } }], { revs: all.revs });
+assert.deepStrictEqual(Object.keys(sent.data), []); // its own change is not sent back
+assert.deepStrictEqual(Object.keys(post([], { revs: all.revs }).data), ['Days']); // another phone gets it
+books.Weight.cells.push(['typed-by-hand', '1']); // a row added or removed by hand moves the last row
+assert.deepStrictEqual(Object.keys(post([], { revs: sent.revs }).data), ['Weight']);
+assert.ok(post([{ tab: 'Days', row: { id: '2026-12-20', updatedAt: '1000000000000' } }], { revs: post([]).revs }).data.Days, 'a stale change brings the newer row back');
 console.log('all checks passed');

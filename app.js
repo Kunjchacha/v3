@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-const VERSION = '6'; // same number as CACHE in sw.js
+const VERSION = '7'; // same number as CACHE in sw.js
 
 // ---- errors are kept (no entry contents) for the report in Settings
 let errors = [];
@@ -65,16 +65,17 @@ async function save(tab, id, fields) {
 
 // ---- sync
 let busy = false, again = false;
-async function sync() {
+async function sync(full) { // full: fetch every tab again (the Sync now button)
   if (!setup) return;
   if (busy) { again = true; return; }
   busy = true;
   message = 'Saving…';
   status();
+  let same = false;
   try {
     const changes = outbox.filter(c => !c.rejected).slice(0, 500);
     // text/plain keeps this a simple request: Apps Script cannot answer a CORS preflight
-    const res = await fetch(setup.url, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ secret: setup.secret, schema: V3.SCHEMA, changes }), signal: AbortSignal.timeout?.(45000) });
+    const res = await fetch(setup.url, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ secret: setup.secret, schema: V3.SCHEMA, changes, revs: full === true ? undefined : snapshot?.revs }), signal: AbortSignal.timeout?.(45000) });
     const reply = await res.json().catch(() => { throw new Error('the Sheet script did not answer properly'); });
     if (!reply.ok) throw new Error(reply.error);
     const { done, rejected } = V3.settle(outbox, reply.results);
@@ -87,9 +88,15 @@ async function sync() {
     await run('outbox', 'readwrite', s => { done.forEach(k => { s.get(k).onsuccess = e => { if (e.target.result?.row.updatedAt === sent.get(k)) s.delete(k); }; }); });
     outbox = outbox.filter(c => !(done.includes(V3.key(c)) && c.row.updatedAt === sent.get(V3.key(c))));
     if (changes.length === 500) again = true; // a long import goes in batches
-    snapshot = reply.data;
+    const before = JSON.stringify(data);
+    if (reply.revs) { // tabs left out of the reply are unchanged apart from what was just sent
+      const mine = V3.merge(snapshot, changes.filter(c => done.includes(V3.key(c))));
+      snapshot = { revs: reply.revs };
+      Object.keys(V3.TABS).forEach(t => { snapshot[t] = reply.data[t] || mine[t]; });
+    } else snapshot = reply.data; // an older script sends everything
     await put('snapshot', snapshot);
     refresh();
+    same = JSON.stringify(data) === before;
     message = '';
     local.synced = Date.now();
     await put('local', local);
@@ -99,7 +106,7 @@ async function sync() {
   }
   busy = false;
   // Rebuilding the screen would close the keyboard, so wait if a field has focus.
-  if (typing()) status(); else render();
+  if (typing() || (same && screen !== 'settings')) status(); else render(); // no change, no flicker
   if (again) { again = false; sync(); }
 }
 
@@ -233,12 +240,25 @@ function partner(ex) {
   return null;
 }
 
+let wake, asking;
+async function awake(on) { // iOS 18.4 or later in a Home Screen app; elsewhere the screen sleeps as before
+  try {
+    if (on && !wake && !asking && document.visibilityState === 'visible') {
+      asking = true;
+      wake = await navigator.wakeLock?.request('screen');
+      wake?.addEventListener('release', () => { wake = null; });
+    } else if (!on && wake) { const held = wake; wake = null; await held.release(); }
+  } catch (e) { note(`wake lock: ${e.name}`); }
+  asking = false;
+}
+
 // Counted from a saved end time, so it stays right after the screen locks.
 function drawRest() {
   const r = local?.rest;
   const left = r ? Math.ceil((r.until - Date.now()) / 1000) : 0;
   const gone = !r || left < -120;
   $('rest').hidden = gone;
+  awake(!gone && left > 0);
   document.body.classList.toggle('timing', !gone);
   if (gone) { clearInterval(drawRest.timer); drawRest.timer = null; return; }
   $('restLeft').textContent = left > 0 ? `Rest ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : '';
@@ -328,11 +348,16 @@ function exerciseCard(ex) {
       button('✓', () => saved ? untick(id) : tick(ex, pick, [n], fields), { 'aria-pressed': String(!!saved), 'aria-label': `${pick.name} set ${n} done` })));
     lines.at(-1).style.setProperty('--n', fields.length);
   }
+  const units = h('div', { class: 'units' }, h('small'), fields.map(f => h('small', null, unit[f])), h('small'));
+  units.style.setProperty('--n', fields.length);
   const missing = lines.map((_, i) => i + 1).filter(n => !find('Sets', `${workDate}|${ex.day}|${pick.id}|${n}`));
+  const note = pick.id !== ex.exercise_id ? null : fold(`note|${ex.id}`, {}, ex.note ? `Note: ${ex.note}` : 'Add a note',
+    h('input', { value: ex.note || '', maxlength: '200', placeholder: 'e.g. seat 4, wide grip', 'aria-label': `${pick.name} note`,
+      onchange: async e => { opened.delete(`note|${ex.id}`); e.target.blur(); await save('Routine', ex.id, { note: e.target.value.trim() }); render(); } }));
   const body = [
+    note,
     last ? h('p', { class: 'last' }, `Last: ${V3.summary(last, type)} · ${pretty(last[0].date)}`) : null,
-    h('small', null, fields.map(f => unit[f]).join(' · ')),
-    h('div', { class: 'sets' }, lines)];
+    h('div', { class: 'sets' }, units, lines)];
   if (missing.length) return h('div', { class: 'card', 'data-id': skipKey }, head, ...body, button('Tick all sets', () => tick(ex, pick, missing, fields)));
   return fold(`${workDate}|${ex.id}`, { class: 'card finished' },
     [h('strong', null, `✓ ${pick.name}`), h('small', null, `${done.length} sets done · ${verdict(workDate, ex.day, pick.id, type, ex.reps_range, ex.step)}`)], head, ...body);
@@ -860,7 +885,7 @@ const screens = {
         }));
       })),
       card(h('h2', null, 'Your data'), muted(local.synced ? `Last saved to the Sheet ${new Date(local.synced).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · ${outbox.length} waiting` : 'Not saved to the Sheet yet'),
-        button('Sync now', sync), button('Export a copy', () => {
+        button('Sync now', () => sync(true)), button('Export a copy', () => {
         const file = new File([JSON.stringify({ data, unsent: outbox }, null, 1)], `corestack-export-${today()}.json`, { type: 'application/json' });
         if (navigator.canShare?.({ files: [file] })) return navigator.share({ files: [file] }).catch(() => {});
         h('a', { href: URL.createObjectURL(file), download: file.name }).click();
@@ -912,7 +937,7 @@ document.addEventListener('click', e => {
 }, true);
 addEventListener('touchstart', () => {}, { passive: true }); // iOS shows :active only with a touch listener
 $('back').onclick = () => { screen = screen === 'routine' ? cameFrom : 'home'; render(); scrollTo(0, 0); };
-addEventListener('online', sync);
+addEventListener('online', () => sync());
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   if (screen === 'diet' && openedOn !== today()) openDiet(today());

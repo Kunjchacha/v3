@@ -4,7 +4,7 @@ var V3 = (function () {
   const TABS = {
     Settings: ['value'],
     Memberships: ['end', 'fee'],
-    Routine: ['day', 'exercise_id', 'order', 'name', 'sets', 'reps_range', 'field_type', 'step', 'optional', 'swap', 'rest', 'tip', 'superset'],
+    Routine: ['day', 'exercise_id', 'order', 'name', 'sets', 'reps_range', 'field_type', 'step', 'optional', 'swap', 'rest', 'tip', 'superset', 'note'],
     Days: ['date', 'status', 'status_source', 'off_gym', 'note'],
     Sets: ['date', 'routine_day', 'exercise_id', 'set', 'weight', 'reps', 'seconds', 'assistance', 'steps', 'minutes'],
     Weight: ['date', 'kg'],

@@ -101,21 +101,35 @@ function doPost(e) {
     lock.waitLock(20000);
     try {
       let results = [];
+      // Each tab has a revision (writes counted, plus its last row, which catches rows deleted by hand).
+      const props = PropertiesService.getScriptProperties();
+      const counts = JSON.parse(props.getProperty('REV') || '{}');
+      const rev = tab => (counts[tab] || 0) + '.' + tab_(tab).getLastRow();
+      const has = body.revs || {};
+      const stale = Object.keys(V3.TABS).filter(t => has[t] !== rev(t));
       const byTab = {};
       changes.forEach(c => {
         if (valid_(c)) (byTab[c.tab] = byTab[c.tab] || []).push(c.row);
         else results.push({ tab: String(c && c.tab), id: String(c && c.row && c.row.id), updatedAt: String(c && c.row && c.row.updatedAt), status: 'rejected' });
       });
       Object.keys(byTab).forEach(tab => { results = results.concat(write_(tab, byTab[tab])); });
+      results.forEach(r => { if (r.status === 'stale' && stale.indexOf(r.tab) < 0) stale.push(r.tab); });
+      Object.keys(byTab).forEach(tab => { counts[tab] = (counts[tab] || 0) + 1; });
+      if (changes.length) props.setProperty('REV', JSON.stringify(counts));
       SpreadsheetApp.flush();
+      const revs = {};
+      Object.keys(V3.TABS).forEach(tab => { revs[tab] = rev(tab); });
+      const rows = tab => read_(tab).rows.filter(r => r.id); // cleared rows are not data
       const data = {};
-      Object.keys(V3.TABS).forEach(tab => { data[tab] = read_(tab).rows.filter(r => r.id); }); // cleared rows are not data
       // A dashboard problem must never fail a save.
       if (changes.length) {
-        try { backup_(data); } catch (err) { console.error(err); }
-        try { refreshDashboard(data); } catch (err) { console.error(err); }
-      }
-      return reply_({ ok: true, results, data });
+        const all = {};
+        Object.keys(V3.TABS).forEach(tab => { all[tab] = rows(tab); });
+        stale.forEach(tab => { data[tab] = all[tab]; });
+        try { backup_(all); } catch (err) { console.error(err); }
+        try { refreshDashboard(all); } catch (err) { console.error(err); }
+      } else stale.forEach(tab => { data[tab] = rows(tab); });
+      return reply_({ ok: true, results, data, revs });
     } finally {
       lock.releaseLock();
     }
@@ -151,6 +165,10 @@ function onEdit(e) {
   if (!V3.TABS[tab] || e.range.getRow() + e.range.getNumRows() <= 2) return;
   const head = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
   const col = name => head.indexOf(name) + 1;
+  const props = PropertiesService.getScriptProperties();
+  const counts = JSON.parse(props.getProperty('REV') || '{}');
+  counts[tab] = (counts[tab] || 0) + 1; // so the phone fetches this tab again
+  props.setProperty('REV', JSON.stringify(counts));
   for (let r = Math.max(2, e.range.getRow()); r < e.range.getRow() + e.range.getNumRows(); r++) {
     sheet.getRange(r, col('updatedAt')).setValue(String(Date.now()));
     const id = sheet.getRange(r, col('id'));
