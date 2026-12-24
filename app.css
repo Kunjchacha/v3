@@ -98,3 +98,6 @@ body.timing #toast{bottom:calc(140px + env(safe-area-inset-bottom))}
 .last{font-size:14px;font-weight:700}
 .superset{border-left:3px solid var(--volt);padding-left:8px;display:flex;flex-direction:column;gap:8px}
 details form{display:flex;flex-direction:column;gap:10px}
+body{overflow-wrap:anywhere}
+.set button[aria-pressed=false]{color:var(--line)}
+details.card>summary,label.row{min-height:44px}

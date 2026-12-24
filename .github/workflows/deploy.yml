@@ -24,6 +24,7 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-node@v7
         with: { node-version: 24 }
+      - run: npm install --global --ignore-scripts @google/clasp@3.4.1
       - name: Update the Sheet script
         env:
           CLASPRC: ${{ secrets.CLASPRC }}
@@ -42,8 +43,8 @@ jobs:
           (umask 077; printf '%s' "$CLASPRC" > "$HOME/.clasprc.json")
           cp logic.js apps-script/
           printf '{"scriptId":"%s","rootDir":"apps-script"}' "$SCRIPT_ID" > .clasp.json
-          npx --yes @google/clasp@3.4.1 push --force > /dev/null
-          npx --yes @google/clasp@3.4.1 update-deployment "$DEPLOYMENT_ID" -d "git ${GITHUB_SHA::7}" > /dev/null
+          clasp push --force > /dev/null
+          clasp update-deployment "$DEPLOYMENT_ID" -d "git ${GITHUB_SHA::7}" > /dev/null
           echo "Script deployed"
 
   pages:

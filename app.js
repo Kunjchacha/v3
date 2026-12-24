@@ -157,6 +157,9 @@ function dayCell(date, label, onclick) {
 
 // ---- workout
 const exercises = day => rows('Routine').filter(r => r.day === day).sort((a, b) => a.order - b.order);
+const dayList = (date, day) => data.Routine.filter(r => r.day === day && (r.deleted !== '1' || setsOn(date, day, r.exercise_id).length)).sort((a, b) => a.order - b.order);
+// earlier sessions, ignoring ones logged in a different way (weight, seconds and so on)
+const history = (id, date, day, type) => V3.sessions(data.Sets.filter(s => s[fieldsFor(type)[0]]), id, date, day);
 const fieldsFor = type => type === 'reps' || type === 'seconds' || type === 'steps' || type === 'minutes' ? [type]
   : [type.startsWith('assistance') ? 'assistance' : 'weight', 'reps'];
 const unit = { weight: 'kg', assistance: 'assist kg', reps: 'reps', seconds: 'seconds', steps: 'steps', minutes: 'minutes' };
@@ -171,7 +174,7 @@ const setsOn = (date, day, id) => rows('Sets').filter(s => s.date === date && s.
 
 function verdict(date, day, id, type, range, step) {
   const current = setsOn(date, day, id);
-  const earlier = V3.sessions(data.Sets, id, date, day);
+  const earlier = history(id, date, day, type);
   const prev = earlier.at(-1) || [];
   const result = V3.compare(prev, current, type, low(range));
   if (result === 'first') return 'First log, starting point saved';
@@ -180,7 +183,7 @@ function verdict(date, day, id, type, range, step) {
   const gap = Math.round((V3.parse(date) - V3.parse(prev[0].date)) / 864e5);
   let text = { better: 'Better than last time', same: 'Same as last time', under: 'A bit under last time' }[result];
   if (result === 'under' && gap > 14) text = 'Welcome back';
-  if (settled && V3.isBest(V3.sessions(data.Sets, id, date), current, type)) text = 'New best';
+  if (settled && V3.isBest(history(id, date, undefined, type), current, type)) text = 'New best';
   const main = fieldsFor(type)[0];
   const sum = (sets, f) => sets.reduce((t, s) => t + (Number(s[f]) || 0), 0);
   const top = sets => (main === 'assistance' ? Math.min : Math.max)(...sets.map(s => Number(s[main]) || 0));
@@ -189,7 +192,7 @@ function verdict(date, day, id, type, range, step) {
   const reps = counted(current) - counted(prev);
   const signed = n => `${n > 0 ? '+' : ''}${Math.round(n * 10) / 10}`;
   let change;
-  if (main === 'weight' || main === 'assistance') change = top(current) !== top(prev) ? `${signed(top(current) - top(prev))} ${unit[main]}` : reps ? `${signed(reps)} reps at ${top(prev)} kg` : '';
+  if (main === 'weight' || main === 'assistance') change = top(current) !== top(prev) ? `${signed(top(current) - top(prev))} ${unit[main]}` : reps ? `${signed(reps)} reps at ${top(prev)} ${unit[main]}` : '';
   else change = sum(current, main) !== sum(prev, main) ? `${signed(sum(current, main) - sum(prev, main))} ${unit[main]}` : '';
   const notes = [change && `${change} since ${pretty(prev[0].date)}`,
     current.length < prev.length && `${prev.length - current.length} set fewer`,
@@ -224,10 +227,10 @@ async function markDay(fields) {
 const restSeconds = ex => (ex.rest === undefined || ex.rest === '' ? (ex.field_type === 'steps' || ex.field_type === 'minutes' ? 0 : 90) : Number(ex.rest));
 // The exercise to go to next when this one is paired with the one after it.
 function partner(ex) {
-  if (ex.superset !== '1') return null;
   const list = exercises(ex.day).filter(e => !e.optional === !ex.optional);
-  const next = list[list.findIndex(e => e.id === ex.id) + 1];
-  return next && !handled(workDate, next) ? next : null;
+  let i = list.findIndex(e => e.id === ex.id);
+  while (i >= 0 && list[i].superset === '1' && list[i + 1]) if (!handled(workDate, list[++i])) return list[i];
+  return null;
 }
 
 // Counted from a saved end time, so it stays right after the screen locks.
@@ -294,13 +297,13 @@ function exerciseCard(ex) {
   const pick = chosen(ex), type = ex.field_type, fields = fieldsFor(type);
   const skipKey = `${workDate}|${ex.id}`;
   const done = setsOn(workDate, ex.day, pick.id);
-  const last = V3.sessions(data.Sets, pick.id, workDate, ex.day).at(-1);
+  const last = history(pick.id, workDate, ex.day, type).at(-1);
   const tip = (pick.id === ex.exercise_id && ex.tip) || V3.TIPS[pick.id];
   const head = h('div', { class: 'row' },
     h('div', { class: 'grow' }, h('h2', null, pick.name),
       h('small', null, `${ex.sets} × ${ex.reps_range}${type.includes('per leg') ? ' per leg' : ''}${ex.optional ? ' · optional' : ''}${type.startsWith('weight') && /dumbbell|lunge/i.test(pick.name) ? ' · per hand' : ''}`), tip ? h('small', { class: 'tip' }, tip) : null),
-    ex.swap ? button('Swap', async () => { local.swap[skipKey] = pick.id === ex.exercise_id; await put('local', local); render(); }) : null,
-    button(local.skip[skipKey] ? 'Unskip' : 'Skip', async () => { local.skip[skipKey] = !local.skip[skipKey]; await put('local', local); render(); }));
+    ex.swap ? button('Swap', async () => { local.swap[skipKey] = pick.id === ex.exercise_id; await put('local', local); render(); }, { 'aria-label': `Swap ${pick.name}` }) : null,
+    button(local.skip[skipKey] ? 'Unskip' : 'Skip', async () => { local.skip[skipKey] = !local.skip[skipKey]; await put('local', local); render(); }, { 'aria-label': `${local.skip[skipKey] ? 'Unskip' : 'Skip'} ${pick.name}` }));
   if (local.skip[skipKey]) return h('div', { class: 'card', 'data-id': skipKey }, head, muted('Skipped today'));
 
   const lines = [];
@@ -316,7 +319,7 @@ function exerciseCard(ex) {
       h('small', null, String(n)),
       fields.map(f => h('input', { inputmode: f === 'weight' || f === 'assistance' ? 'decimal' : 'numeric', value: values[f], placeholder: unit[f], 'aria-label': `${pick.name} set ${n} ${unit[f]}`,
         onfocus: e => e.target.select(),
-        oninput: e => { e.target.closest('.set').classList.remove('copied'); values[f] = e.target.value.trim().replace(',', '.'); if (!saved) { local.drafts[id] = values; put('local', local); } },
+        oninput: e => { e.target.closest('.set').classList.remove('copied'); values[f] = (f === 'steps' ? e.target.value.replace(/,(?=\d{3}\b)/g, '') : e.target.value).trim().replace(',', '.'); if (!saved) { local.drafts[id] = values; put('local', local); } },
         onchange: e => {
           if (!saved) return;
           if (values[f] !== '' && Number(values[f]) >= 0) { e.target.defaultValue = e.target.value; save('Sets', id, { ...values }); }
@@ -372,12 +375,14 @@ const statusSelect = () => {
 function dayDone(date) {
   const count = {};
   rows('Sets').filter(s => s.date === date).forEach(s => { count[s.routine_day] = (count[s.routine_day] || 0) + 1; });
-  return Object.keys(count).sort((a, b) => count[b] - count[a])[0] || V3.dayName(date);
+  return Object.keys(count).sort((a, b) => count[b] - count[a])[0] || local.routine[date] || V3.dayName(date);
 }
 const handled = (date, e) => local.skip[`${date}|${e.id}`] || setsOn(date, e.day, chosen(e).id).length >= Number(e.sets);
 
+let wasToday;
 function openWorkout(date) {
   workDate = date; // fixed here, so logging past midnight does not split the workout
+  wasToday = date === today();
   routineDay = dayDone(date);
   screen = 'workout';
   render();
@@ -386,7 +391,7 @@ function openWorkout(date) {
 
 // ---- routine editor
 const TYPES = ['weight x reps', 'weight x reps per leg', 'assistance x reps', 'reps', 'seconds', 'steps', 'minutes'];
-let editDay, cameFrom = 'settings';
+let editDay, cameFrom = 'settings', routineDraft = {};
 function openRoutine(day) { if (screen !== 'routine') cameFrom = screen; editDay = day; screen = 'routine'; render(); scrollTo(0, 0); }
 
 async function move(list, i, by) {
@@ -397,17 +402,20 @@ async function move(list, i, by) {
 }
 
 function exerciseForm(ex, i, list) {
-  const input = (key, extra) => h('input', { value: ex[key] || '', maxlength: '200', ...extra });
+  const v = { ...ex, ...routineDraft[ex.id] };
+  const input = (key, extra) => h('input', { value: v[key] || '', maxlength: '200', ...extra });
   const field = (text, el) => h('label', { class: 'grow' }, text, el);
   const tick = (text, on) => { const box = h('input', { type: 'checkbox', checked: on }); return [box, h('label', { class: 'row' }, box, text)]; };
   const name = input('name'), sets = input('sets', { inputmode: 'numeric' }), reps = input('reps_range'), step = input('step', { inputmode: 'decimal' });
   const rest = input('rest', { inputmode: 'numeric', placeholder: String(restSeconds({ ...ex, rest: '' })) }), swap = input('swap'), tip = input('tip', { placeholder: V3.TIPS[ex.exercise_id] || '' });
-  const type = h('select', null, TYPES.map(t => h('option', { value: t, selected: ex.field_type === t }, t)));
-  const [optional, optionalRow] = tick('Optional', ex.optional === '1');
-  const [paired, pairedRow] = tick('Superset with the next exercise', ex.superset === '1');
+  const type = h('select', null, TYPES.map(t => h('option', { value: t, selected: v.field_type === t }, t)));
+  const [optional, optionalRow] = tick('Optional', v.optional === '1');
+  const [paired, pairedRow] = tick('Superset with the next exercise', v.superset === '1');
   const value = el => el.value.trim();
+  const typed = () => ({ name: name.value, sets: sets.value, reps_range: reps.value, step: step.value, rest: rest.value, swap: swap.value, tip: tip.value,
+    field_type: type.value, optional: optional.checked ? '1' : '', superset: paired.checked ? '1' : '' });
   return fold(`edit|${ex.id}`, { class: 'card' }, [h('strong', null, ex.name), h('small', null, `${ex.sets} × ${ex.reps_range}${ex.superset === '1' ? ' · superset' : ''}${ex.optional ? ' · optional' : ''}`)],
-    h('form', { oninput: e => { e.currentTarget.dataset.dirty = '1'; }, onsubmit: async e => {
+    h('form', { 'data-dirty': routineDraft[ex.id] ? '1' : null, oninput: e => { routineDraft[ex.id] = typed(); e.currentTarget.dataset.dirty = '1'; }, onsubmit: async e => {
       e.preventDefault();
       const n = Number(value(sets)), r = value(rest), s = value(step).replace(',', '.');
       if (!value(name)) return toast('Give it a name');
@@ -415,6 +423,7 @@ function exerciseForm(ex, i, list) {
       if (r && !(Number(r) >= 0 && Number(r) <= 600)) return toast('Rest: 0 to 600 seconds');
       if (s && !(Number(s) >= 0)) return toast('Step: a number of kg');
       delete e.currentTarget.dataset.dirty;
+      delete routineDraft[ex.id];
       document.activeElement.blur();
       await save('Routine', ex.id, { day: ex.day, exercise_id: ex.exercise_id, order: ex.order, name: value(name), sets: String(n), reps_range: value(reps), field_type: type.value,
         step: s, rest: r, optional: optional.checked ? '1' : '', superset: paired.checked ? '1' : '', swap: value(swap), tip: value(tip) });
@@ -605,6 +614,11 @@ const screens = {
     const answer = async status => { workDate = blank; await markDay({ status, status_source: 'manual' }); local.asked = now; await put('local', local); render(); };
     const average = V3.weightAverage(data.Weight, now);
     const kg = h('input', { inputmode: 'decimal', placeholder: 'Today’s weight, kg', 'aria-label': 'Today’s weight in kg', value: weighed?.kg || '' });
+    kg.onchange = async () => {
+      const value = kg.value.trim().replace(',', '.');
+      if (!(Number(value) >= 30 && Number(value) <= 250)) return;
+      kg.defaultValue = kg.value; await save('Weight', now, { date: now, kg: value }); toast('Weight saved');
+    };
     const strip = h('div', { class: 'strip' }, [-6, -5, -4, -3, -2, -1, 0].map(n => V3.addDays(now, n)).map(d => dayCell(d, `${V3.dayName(d)[0]} ${V3.parse(d).getDate()}`, () => openWorkout(d))));
     strip.childNodes.forEach((cell, n) => { const d = V3.addDays(now, n - 6); if (!find('Days', d)?.status) cell.classList.add('blank'); });
     const next = rest || !list.length ? null
@@ -631,7 +645,7 @@ const screens = {
 
   workout() {
     const d = find('Days', workDate);
-    const list = exercises(routineDay);
+    const list = dayList(workDate, routineDay);
     const main = list.filter(e => !e.optional);
     const count = main.filter(e => handled(workDate, e)).length;
     const line = weekLine();
@@ -642,7 +656,7 @@ const screens = {
       ...cards(main),
       list.length > main.length ? fold('optional', {}, `Optional exercises (${list.length - main.length})`, ...cards(list.filter(e => e.optional))) : null,
       fold('options', { class: 'card' }, 'Day options: routine, status, off-gym',
-        h('label', null, 'Routine', h('select', { onchange: e => { e.target.blur(); routineDay = e.target.value; render(); } },
+        h('label', null, 'Routine', h('select', { onchange: async e => { e.target.blur(); routineDay = local.routine[workDate] = e.target.value; await put('local', local); render(); } },
           V3.DAYS.map(x => h('option', { value: x, selected: x === routineDay }, x === 'Sun' ? 'Sunday (rest)' : weekdayName(x))))),
         statusSelect(),
         button('Edit this routine', () => openRoutine(routineDay)),
@@ -661,9 +675,12 @@ const screens = {
       ...(list.length ? list.map(exerciseForm) : [muted('No exercises for this day')]),
       h('form', { class: 'card', onsubmit: async e => {
         e.preventDefault();
-        const text = name.value.trim(), slug = V3.slug(text), id = `${editDay}|${slug}`;
-        if (!slug) return toast('Write the exercise name');
-        if (find('Routine', id)) return toast('Already in this day');
+        const text = name.value.trim(), base = V3.slug(text);
+        if (!base) return toast('Write the exercise name');
+        if (exercises(editDay).some(x => x.name.toLowerCase() === text.toLowerCase())) return toast('Already in this day');
+        let slug = base, n = 1;
+        while (find('Routine', `${editDay}|${slug}`)) slug = `${base}-${++n}`;
+        const id = `${editDay}|${slug}`;
         const order = String(Math.max(0, ...rows('Routine').map(r => Number(r.order) || 0)) + 1);
         name.value = name.defaultValue = '';
         name.blur();
@@ -676,7 +693,7 @@ const screens = {
   },
 
   summary() {
-    const done = exercises(routineDay).map(ex => ({ ex, pick: chosen(ex) })).filter(x => setsOn(workDate, x.ex.day, x.pick.id).length);
+    const done = dayList(workDate, routineDay).map(ex => ({ ex, pick: chosen(ex) })).filter(x => setsOn(workDate, x.ex.day, x.pick.id).length);
     const sets = rows('Sets').filter(s => s.date === workDate).length;
     return ['Workout summary', [
       h('div', { class: 'stats two' }, card(h('small', null, 'Exercises'), h('p', { class: 'big' }, String(done.length))), card(h('small', null, 'Sets'), h('p', { class: 'big' }, String(sets)))),
@@ -718,7 +735,7 @@ const screens = {
     const kcal = kept('kcal', 'decimal', 'Total kcal'), protein = kept('protein', 'decimal', 'Total protein, g');
     const keep = h('input', { type: 'checkbox', checked: true });
     const field = (text, el) => h('label', { class: 'grow' }, text, el);
-    const number = field => Number(field.value.trim().replace(',', '.'));
+    const number = field => Number((field === kcal || field === protein ? field.value.replace(/,(?=\d{3}\b)/g, '') : field.value).trim().replace(',', '.'));
     const form = h('form', { class: 'card', onsubmit: async e => {
       e.preventDefault();
       const n = number(qty), k = number(kcal), p = number(protein), meal = name.value.trim();
@@ -885,29 +902,44 @@ function render() {
   status();
 }
 
+let tapped = {};
+document.addEventListener('click', e => {
+  const b = e.target.closest?.('form button:not([type=button]), button[aria-label$=" done"]');
+  if (!b) return;
+  const what = `${b.closest('[data-id]')?.dataset.id}|${b.getAttribute('aria-label') || b.textContent}`; // same button, even after a redraw
+  if (what === tapped.what && e.timeStamp - tapped.at < 500) { e.preventDefault(); e.stopPropagation(); return; }
+  tapped = { what, at: e.timeStamp };
+}, true);
+addEventListener('touchstart', () => {}, { passive: true }); // iOS shows :active only with a touch listener
 $('back').onclick = () => { screen = screen === 'routine' ? cameFrom : 'home'; render(); scrollTo(0, 0); };
 addEventListener('online', sync);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   if (screen === 'diet' && openedOn !== today()) openDiet(today());
+  if (['workout', 'summary'].includes(screen) && wasToday && workDate !== today() && new Date().getHours() >= 4) { screen = 'home'; render(); }
   sync();
 });
 if (navigator.serviceWorker) {
   const had = navigator.serviceWorker.controller;
   navigator.serviceWorker.register('sw.js').then(r => document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && r.update().catch(() => {})));
-  navigator.serviceWorker.addEventListener('controllerchange', () => had && !typing() && location.reload());
+  navigator.serviceWorker.addEventListener('controllerchange', () => had && screen === 'home' && !typing() && location.reload());
 }
 navigator.storage?.persist?.();
 
 (async () => {
   try {
     [setup, snapshot, local] = await Promise.all([get('setup'), get('snapshot'), get('local')]);
-    local = { swap: {}, skip: {}, finished: {}, drafts: {}, ...local };
+    local = { swap: {}, skip: {}, finished: {}, drafts: {}, routine: {}, ...local };
     outbox = await run('outbox', 'readonly', s => s.getAll());
   } catch (e) {
     note(`start: ${e.message}`);
     $('main').replaceChildren(card(h('h2', null, 'Could not open your saved data'), muted('Nothing has been deleted. Close the app and open it again.'), button('Try again', () => location.reload(), { class: 'primary' })));
     return;
+  }
+  if (local.version !== VERSION) { // a newer script may accept what an older one refused
+    for (const c of outbox.filter(c => c.rejected)) { delete c.rejected; await run('outbox', 'readwrite', s => s.put(c, V3.key(c))); }
+    local.version = VERSION;
+    await put('local', local);
   }
   refresh();
   render();

@@ -137,6 +137,7 @@ function backup_(data) {
   const sheet = book.insertSheet('Backup ' + today, book.getSheets().length);
   if (rows.length > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), rows.length - sheet.getMaxRows());
   sheet.getRange(1, 1, rows.length, 2).setNumberFormat('@').setValues(rows);
+  if (sheet.getMaxColumns() > 2) sheet.deleteColumns(3, sheet.getMaxColumns() - 2);
   sheet.hideSheet();
   props.setProperty('BACKUP', today);
   const old = book.getSheets().filter(s => /^Backup \d{4}-\d\d-\d\d$/.test(s.getName())).sort((a, b) => a.getName().localeCompare(b.getName()));
