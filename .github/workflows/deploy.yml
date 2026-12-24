@@ -1,0 +1,60 @@
+name: Deploy
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # "Run workflow" button: also forces a script deploy
+concurrency: { group: deploy, cancel-in-progress: false }
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: node test.js && node --check app.js && node --check sw.js
+
+  script:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - name: Update the Sheet script
+        env:
+          CLASPRC: ${{ secrets.CLASPRC }}
+          SCRIPT_ID: ${{ secrets.SCRIPT_ID }}
+          DEPLOYMENT_ID: ${{ secrets.DEPLOYMENT_ID }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # shortcut: compares with the previous push only (Apps Script keeps 200 versions at most).
+          # If a script deploy failed and was not re-run, use "Run workflow".
+          if [ "$GITHUB_EVENT_NAME" = push ] && git diff --quiet "$BEFORE" "$GITHUB_SHA" -- apps-script logic.js; then
+            echo "Script unchanged"; exit 0
+          fi
+          if [ -z "$CLASPRC" ] || [ -z "$SCRIPT_ID" ] || [ -z "$DEPLOYMENT_ID" ]; then
+            echo "::error::Add the CLASPRC, SCRIPT_ID and DEPLOYMENT_ID repository secrets"; exit 1
+          fi
+          (umask 077; printf '%s' "$CLASPRC" > "$HOME/.clasprc.json")
+          cp logic.js apps-script/
+          printf '{"scriptId":"%s","rootDir":"apps-script"}' "$SCRIPT_ID" > .clasp.json
+          npx --yes @google/clasp@3.4.1 push --force > /dev/null
+          npx --yes @google/clasp@3.4.1 update-deployment "$DEPLOYMENT_ID" -d "git ${GITHUB_SHA::7}" > /dev/null
+          echo "Script deployed"
+
+  pages:
+    needs: script
+    runs-on: ubuntu-latest
+    permissions: { contents: read, pages: write, id-token: write }
+    environment: { name: github-pages, url: "${{ steps.deploy.outputs.page_url }}" }
+    steps:
+      - uses: actions/checkout@v7
+      - run: mkdir _site && cp index.html app.css app.js logic.js sw.js manifest.json icon.png archivo.woff _site/
+      - uses: actions/upload-pages-artifact@v5
+        with: { path: _site }
+      - id: deploy
+        uses: actions/deploy-pages@v5
