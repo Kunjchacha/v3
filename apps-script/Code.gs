@@ -76,7 +76,7 @@ function write_(tab, incoming) {
 }
 
 function valid_(change) {
-  if (!change || !V3.TABS[change.tab] || !change.row) return false;
+  if (!change || !V3.TABS.hasOwnProperty(change.tab) || !change.row) return false;
   const row = change.row;
   const allowed = header_(change.tab);
   if (!Object.keys(row).every(k => allowed.indexOf(k) >= 0 && typeof row[k] === 'string' && row[k].length <= 200)) return false;
@@ -170,10 +170,11 @@ function onEdit(e) {
   counts[tab] = (counts[tab] || 0) + 1; // so the phone fetches this tab again
   props.setProperty('REV', JSON.stringify(counts));
   for (let r = Math.max(2, e.range.getRow()); r < e.range.getRow() + e.range.getNumRows(); r++) {
+    const value = name => sheet.getRange(r, col(name)).getDisplayValue();
+    if (!['id'].concat(V3.TABS[tab]).some(value)) continue; // a cleared row stays empty
     sheet.getRange(r, col('updatedAt')).setValue(String(Date.now()));
     const id = sheet.getRange(r, col('id'));
     if (id.getDisplayValue()) continue;
-    const value = name => sheet.getRange(r, col(name)).getDisplayValue();
     const own = { FoodDays: ['date'], Days: ['date'], Weight: ['date'], Routine: ['day', 'exercise_id'], Sets: ['date', 'routine_day', 'exercise_id', 'set'] }[tab];
     if (own && own.every(value)) id.setValue(own.map(value).join('|'));
     else if (['SavedMeals', 'Meals', 'Todos'].indexOf(tab) >= 0 && V3.TABS[tab].some(value)) id.setValue(Utilities.getUuid());
@@ -187,7 +188,7 @@ function onOpen() {
 
 const label_ = d => Number(d.slice(8)) + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(d.slice(5, 7)) - 1];
 const COLOURS = { bg: '#0B0D10', card: '#15181D', text: '#F2F4F7', muted: '#9AA3AF', volt: '#D7FF3A', visit: '#A8CC2C', miss: '#C23B35', excused: '#5C7FD8', off: '#4A515E' };
-const LAYOUT = '2'; // change when the Dashboard layout changes, so old content is cleared once
+const LAYOUT = '3'; // change when the Dashboard layout changes, so old content is cleared once
 
 // One narrow column (A:G) that fits a phone. Chart data sits in hidden columns J:N.
 function refreshDashboard(data) {
@@ -196,7 +197,7 @@ function refreshDashboard(data) {
   const setting = data.Settings.filter(s => s.id === 'target' && s.deleted !== '1')[0];
   const target = setting ? Number(setting.value) : TARGET_DEFAULT;
   const now = V3.week(data.Days, V3.monday(today), target);
-  const cost = V3.cost(data.Memberships, data.Days);
+  const cost = V3.cost(data.Memberships, data.Days, today);
   const strength = V3.strength(data.Sets);
   const props = PropertiesService.getScriptProperties();
 
@@ -265,7 +266,7 @@ function refreshDashboard(data) {
   const from = V3.addDays(today, -89);
   const weights = V3.live(data.Weight).filter(w => w.date >= from).sort((a, b) => a.date.localeCompare(b.date)).map(w => [label_(w.date), Number(w.kg)]);
   sheet.getRange(2, 14, 90, 1).setNumberFormat('0.0');
-  put(1, 13, [['Date', 'kg']].concat(weights.slice(-79)));
+  put(1, 13, [['Date', 'kg']].concat(weights.slice(-90)));
 
   const names = new Map(V3.live(data.Routine).reduce((all, r) => all.concat([[r.exercise_id, r.name]], r.swap ? [[V3.slug(r.swap), r.swap]] : []), []));
   if (strength.length) {
@@ -291,7 +292,7 @@ function refreshDashboard(data) {
       sheet.insertChart(b.build());
     };
     chart(Charts.ChartType.COMBO, 'J1:L13', 'Visits each week (line is the target)', 22, { seriesType: 'bars', series: { 1: { type: 'line' } } });
-    if (wanted === 2) chart(Charts.ChartType.LINE, 'M1:N80', 'Weight (kg), 90 days', 37);
+    if (wanted === 2) chart(Charts.ChartType.LINE, 'M1:N91', 'Weight (kg), 90 days', 37);
     sheet.hideColumns(10, 5);
     props.setProperty('LAYOUT', LAYOUT);
   }

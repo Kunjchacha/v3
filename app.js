@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-const VERSION = '9'; // same number as CACHE in sw.js
+const VERSION = '10'; // same number as CACHE in sw.js
 
 // ---- errors are kept (no entry contents) for the report in Settings
 let errors = [];
@@ -64,21 +64,23 @@ async function save(tab, id, fields) {
 }
 
 // ---- sync
-let busy = false, again = false;
+let busy = false, again = false, againFull = false;
 async function sync(full) { // full: fetch every tab again (the Sync now button)
   if (!setup) return;
-  if (busy) { again = true; return; }
+  if (busy) { again = true; againFull = againFull || full === true; return; }
   busy = true;
   message = 'Saving…';
   status();
   let same = false;
   try {
+    if (full === true) for (const c of outbox.filter(c => c.rejected)) { delete c.rejected; await run('outbox', 'readwrite', s => s.put(c, V3.key(c))); }
     const changes = outbox.filter(c => !c.rejected).slice(0, 500);
     // text/plain keeps this a simple request: Apps Script cannot answer a CORS preflight
     const res = await fetch(setup.url, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ secret: setup.secret, schema: V3.SCHEMA, changes, revs: full === true ? undefined : snapshot?.revs }), signal: AbortSignal.timeout?.(45000) });
     const reply = await res.json().catch(() => { throw new Error('the Sheet script did not answer properly'); });
     if (!reply.ok) throw new Error(reply.error);
     const { done, rejected } = V3.settle(outbox, reply.results);
+    if (reply.results.some(r => r.status === 'stale')) toast('A newer edit in the Sheet replaced a change from this phone');
     for (const c of outbox.filter(c => rejected.includes(V3.key(c)))) {
       c.rejected = true;
       await run('outbox', 'readwrite', s => s.put(c, V3.key(c)));
@@ -107,7 +109,7 @@ async function sync(full) { // full: fetch every tab again (the Sync now button)
   busy = false;
   // Rebuilding the screen would close the keyboard, so wait if a field has focus.
   if (typing() || (same && screen !== 'settings')) status(); else render(); // no change, no flicker
-  if (again) { again = false; sync(); }
+  if (again) { const next = againFull; again = againFull = false; sync(next); }
 }
 
 // A redraw would close the keyboard or wipe a half-filled form.
@@ -171,6 +173,7 @@ const fieldsFor = type => type === 'reps' || type === 'seconds' || type === 'ste
   : [type.startsWith('assistance') ? 'assistance' : 'weight', 'reps'];
 const unit = { weight: 'kg', assistance: 'assist kg', reps: 'reps', seconds: 'seconds', steps: 'steps', minutes: 'minutes' };
 const low = range => parseInt(range, 10) || 0;
+const amount = v => /^(\d{1,6}(\.\d*)?|\.\d+)$/.test(v) && Number(v) <= 100000;
 
 function chosen(ex) {
   const swapId = ex.swap && V3.slug(ex.swap);
@@ -281,7 +284,7 @@ async function tick(ex, pick, numbers, fields) {
   let above = find('Sets', key(numbers[0] - 1));
   for (const n of numbers) {
     const values = Object.fromEntries(fields.map(f => [f, drafts[key(n)][f] || above?.[f] || '']));
-    if (!fields.every(f => values[f] !== '' && Number(values[f]) >= 0)) return toast(`Fill in set ${n} first`);
+    if (!fields.every(f => amount(values[f]))) return toast(`Fill in set ${n} first`);
     ready.push([n, values]);
     above = values;
   }
@@ -342,7 +345,7 @@ function exerciseCard(ex) {
         oninput: e => { e.target.closest('.set').classList.remove('copied'); values[f] = (f === 'steps' ? e.target.value.replace(/,(?=\d{3}\b)/g, '') : e.target.value).trim().replace(',', '.'); if (!saved) { local.drafts[id] = values; put('local', local); } },
         onchange: e => {
           if (!saved) return;
-          if (values[f] !== '' && Number(values[f]) >= 0) { e.target.defaultValue = e.target.value; save('Sets', id, { ...values }); }
+          if (amount(values[f])) { e.target.defaultValue = e.target.value; save('Sets', id, { ...values }); }
           else { values[f] = e.target.value = find('Sets', id)[f]; toast('Enter a number'); }
         } })),
       button('✓', () => saved ? untick(id) : tick(ex, pick, [n], fields), { 'aria-pressed': String(!!saved), 'aria-label': `${pick.name} set ${n} done` })));
@@ -484,7 +487,9 @@ function weekCard(now) {
     muted(!w.target ? 'No target this week' : left ? `${left} ${left === 1 ? 'visit' : 'visits'} to go` : 'Week target met'));
 }
 
+let dietFrom;
 function openDiet(date) {
+  dietFrom = screen;
   foodDate = date;
   openedOn = today();
   screen = 'diet';
@@ -571,7 +576,7 @@ async function importFile(input) {
   let changes;
   try {
     changes = JSON.parse(await file.text()).changes;
-    if (!changes.every(c => V3.TABS[c.tab] && c.row.id && c.row.updatedAt)) throw new Error();
+    if (!changes.every(c => V3.TABS.hasOwnProperty(c.tab) && c.row.id && c.row.updatedAt)) throw new Error();
   } catch (e) { return toast('That is not a history file'); }
   const known = new Set(Object.keys(V3.TABS).flatMap(t => data[t].map(r => `${t}|${r.id}`)));
   const added = changes.filter(c => !known.has(V3.key(c)));
@@ -655,7 +660,7 @@ const screens = {
       h('section', { class: 'hero' },
         h('div', { class: 'row' },
           h('div', { class: 'grow' }, h('p', { class: 'big' }, `${week.visits} of ${week.target}`),
-            muted(`visits this week${streak ? ` · ${streak}-week streak` : ''}`)),
+            muted(`${week.target ? 'visits this week' : 'visits · no target this week'}${streak ? ` · ${streak}-week streak` : ''}`)),
           h('div', { class: 'stack', role: 'img', 'aria-label': `${week.visits} of ${week.target} visits` },
             Array.from({ length: slabs }, (_, i) => { const slab = h('span', { class: i < week.visits ? 'on' : '' }); slab.style.width = `${100 - 48 * i / Math.max(1, slabs - 1)}%`; return slab; }))),
         h('p', { class: 'lead' }, left.length ? `Left today: ${left.join(' · ')}` : 'All done for today', rest ? ` (marked ${day.status})` : !list.length ? ' (rest day)' : ''),
@@ -684,10 +689,10 @@ const screens = {
     const line = weekLine();
     return [pretty(workDate), [
       workDate < today() ? card(h('h2', null, d?.status ? `Marked ${d.status}` : 'What happened this day?'),
-        h('div', { class: 'choices' }, V3.STATUSES.map(s => button(s, async () => { await markDay({ status: s, status_source: 'manual' }); render(); toast(`${pretty(workDate)}: ${s}`); }, { 'aria-pressed': String(d?.status === s) })))) : null,
+        h('div', { class: 'choices' }, V3.STATUSES.map(s => button(s, async () => { await markDay({ status: s, status_source: 'manual' }); render(); }, { class: d?.status === s && dayClass(d), 'aria-pressed': String(d?.status === s) })))) : null,
       main.length ? h('div', { class: 'progress' }, h('small', null, count === main.length ? 'All exercises done' : `${count} of ${main.length} exercises`), bar(count, main.length, 'Workout progress')) : muted('No exercises for this day'),
       resting(d) && workDate === today() ? muted(`Marked ${d.status}. Ticking a set keeps that; change it under Day options.`) : null,
-      muted(`${weekdayName(routineDay)} · ${main.length} exercises${list.length > main.length ? ` + ${list.length - main.length} optional` : ''}`),
+      list.length ? muted(`${weekdayName(routineDay)} · ${main.length} exercises${list.length > main.length ? ` + ${list.length - main.length} optional` : ''}`) : null,
       ...cards(main),
       list.length > main.length ? fold('optional', {}, `Optional exercises (${list.length - main.length})`, ...cards(list.filter(e => e.optional))) : null,
       fold('options', { class: 'card' }, 'Day options: routine, status, off-gym',
@@ -923,18 +928,26 @@ function report() {
 
 const ICONS = { home: 'M3 11l9-8 9 8v10h-6v-6H9v6H3z', calendar: 'M4 5h16v16H4zM4 10h16M8 3v4M16 3v4', dashboard: 'M5 20V11M12 20V4M19 20v-6', settings: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 4v6M8 14v6' };
 
+const backTo = () => screen === 'routine' ? cameFrom : screen === 'diet' && dietFrom === 'workout' ? 'workout'
+  : ['workout', 'summary'].includes(screen) && fromCalendar ? 'calendar' : 'home';
+let drawnOn, drawnScreen;
 function render() {
   if (!setup) screen = 'setup';
+  const was = document.activeElement?.closest?.('button');
+  const name = b => b.getAttribute('aria-label') || b.textContent;
   const [title, children] = screens[screen]();
   $('title').textContent = title;
   document.body.classList.toggle('home', screen === 'home');
   const inner = ['workout', 'diet', 'content', 'summary', 'routine'].includes(screen);
   $('back').hidden = !inner;
-  $('back').textContent = screen === 'routine' ? '‹ Back' : screen === 'workout' && fromCalendar ? '‹ Calendar' : '‹ Home';
+  $('back').textContent = { home: '‹ Home', calendar: '‹ Calendar' }[backTo()] || '‹ Back';
   $('main').replaceChildren(...children.filter(Boolean));
   $('tabs').hidden = screen === 'setup';
   $('tabs').replaceChildren(...[['home', 'Home'], ['calendar', 'Calendar'], ['dashboard', 'Dashboard'], ['settings', 'Settings']].map(([id, label]) =>
-    button([svg('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, svg('path', { d: ICONS[id] })), label], () => { screen = id; render(); scrollTo(0, 0); }, { 'aria-pressed': String(screen === id || (id === 'home' && inner)) })));
+    button([svg('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, svg('path', { d: ICONS[id] })), label], () => { screen = id; render(); scrollTo(0, 0); }, { 'aria-current': screen === id || (id === 'home' && inner) ? 'page' : false })));
+  if (was) (drawnScreen !== screen ? $('title') : [...document.querySelectorAll('button')].find(b => name(b) === name(was)))?.focus({ preventScroll: true });
+  drawnScreen = screen;
+  drawnOn = today();
   status();
 }
 
@@ -947,11 +960,12 @@ document.addEventListener('click', e => {
   tapped = { what, at: e.timeStamp };
 }, true);
 addEventListener('touchstart', () => {}, { passive: true }); // iOS shows :active only with a touch listener
-$('back').onclick = () => { screen = screen === 'routine' ? cameFrom : screen === 'workout' && fromCalendar ? 'calendar' : 'home'; render(); scrollTo(0, 0); };
+$('back').onclick = () => { screen = backTo(); render(); scrollTo(0, 0); };
 addEventListener('online', () => sync());
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   if (screen === 'diet' && openedOn !== today()) openDiet(today());
+  else if (!['workout', 'summary'].includes(screen) && drawnOn !== today()) render();
   if (['workout', 'summary'].includes(screen) && wasToday && workDate !== today() && new Date().getHours() >= 4) { screen = 'home'; render(); }
   sync();
 });

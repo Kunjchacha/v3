@@ -83,14 +83,15 @@ var V3 = (function () {
 
   function week(days, start, target) {
     const end = addDays(start, 6);
+    const goal = target >= 1 && target <= 6 ? target : 6; // a hand-typed Sheet value can be anything
     const inWeek = live(days).filter(d => d.date >= start && d.date <= end);
     const excused = inWeek.filter(d => EXCUSED.includes(d.status) && dayName(d.date) !== 'Sun').length;
-    return { start, visits: inWeek.filter(isVisit).length, target: Math.min(target, Math.max(0, 6 - excused)) };
+    return { start, visits: inWeek.filter(isVisit).length, target: Math.min(goal, Math.max(0, 6 - excused)) };
   }
 
   // The current week counts once met and never breaks the streak; a zero-target week neither adds nor breaks.
   function streak(days, today, target) {
-    const first = live(days).map(d => d.date).sort()[0];
+    const first = live(days).map(d => d.date).filter(d => /^\d{4}-\d\d-\d\d$/.test(d)).sort()[0];
     if (!first) return 0;
     const now = week(days, monday(today), target);
     let count = now.target && now.visits >= now.target ? 1 : 0;
@@ -103,12 +104,15 @@ var V3 = (function () {
     return count;
   }
 
-  function cost(memberships, days) {
-    const m = live(memberships).sort((a, b) => a.id.localeCompare(b.id)).pop();
-    if (!m) return null;
+  // The id is the start date, so an early renewal waits until it begins.
+  function cost(memberships, days, today = iso(new Date())) {
+    const all = live(memberships).sort((a, b) => a.id.localeCompare(b.id));
+    const m = all.filter(x => x.id <= today).pop() || all[0];
+    const fee = m ? Number(String(m.fee).replace(/,/g, '')) : 0;
+    if (!(fee > 0)) return null;
     const visits = live(days).filter(d => isVisit(d) && d.date >= m.id && d.date <= m.end).length;
-    const goal = Math.ceil(Number(m.fee) / 100); // visits that bring one visit down to ₹100
-    return { visits, each: visits ? Number(m.fee) / visits : null, goal, toGo: Math.max(0, goal - visits), end: m.end };
+    const goal = Math.ceil(fee / 100); // visits that bring one visit down to ₹100
+    return { visits, each: visits ? fee / visits : null, goal, toGo: Math.max(0, goal - visits), end: m.end };
   }
 
   // One line per logged exercise: its measure, latest, best and first session value.
@@ -118,7 +122,8 @@ var V3 = (function () {
       const all = sessions(sets, id, '9999');
       const measure = ['weight', 'assistance', 'seconds', 'reps', 'steps', 'minutes'].find(f => all.some(x => x.some(s => s[f]))) || 'reps';
       const pick = measure === 'assistance' ? Math.min : Math.max;
-      const points = all.map(x => ({ date: x[0].date, value: pick(...x.map(s => num(s[measure]))) }));
+      // a session logged another way has no figure for this measure
+      const points = all.map(x => x.filter(s => s[measure])).filter(x => x.length).map(x => ({ date: x[0].date, value: pick(...x.map(s => num(s[measure]))) }));
       return { id, measure, points, latest: points[points.length - 1].value, first: points[0].value, best: pick(...points.map(p => p.value)) };
     });
   }
@@ -173,7 +178,7 @@ var V3 = (function () {
 
   function weightAverage(weights, today) {
     const from = addDays(today, -6);
-    const week = live(weights).filter(w => w.date >= from && w.date <= today);
+    const week = live(weights).filter(w => w.date >= from && w.date <= today).map(w => ({ kg: num(String(w.kg).replace(',', '.')) })).filter(w => w.kg > 0);
     return week.length ? total(week, 'kg') / week.length : null;
   }
 
@@ -205,7 +210,7 @@ var V3 = (function () {
   function merge(snapshot, outbox) {
     const out = {};
     Object.keys(TABS).forEach(t => { out[t] = new Map(((snapshot && snapshot[t]) || []).map(r => [r.id, r])); });
-    outbox.forEach(c => out[c.tab].set(c.row.id, Object.assign({}, out[c.tab].get(c.row.id), c.row)));
+    outbox.filter(c => TABS.hasOwnProperty(c.tab)).forEach(c => out[c.tab].set(c.row.id, Object.assign({}, out[c.tab].get(c.row.id), c.row)));
     Object.keys(out).forEach(t => { out[t] = [...out[t].values()]; });
     return out;
   }

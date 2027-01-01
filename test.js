@@ -111,4 +111,14 @@ assert.deepStrictEqual(Object.keys(post([], { revs: all.revs }).data), ['Days'])
 books.Weight.cells.push(['typed-by-hand', '1']); // a row added or removed by hand moves the last row
 assert.deepStrictEqual(Object.keys(post([], { revs: sent.revs }).data), ['Weight']);
 assert.ok(post([{ tab: 'Days', row: { id: '2026-12-20', updatedAt: '1000000000000' } }], { revs: post([]).revs }).data.Days, 'a stale change brings the newer row back');
+// faults found in the January retest
+const fee = (id, f) => ({ id, end: '2030-01-01', fee: f });
+assert.strictEqual(V3.cost([fee('2026-05-04', '7,500'), fee('2027-05-04', '9000')], week('2026-12-07'), '2027-01-01').each, 1250);
+assert.strictEqual(V3.cost([fee('2026-05-04', '')], [], '2027-01-01'), null);
+assert.strictEqual(V3.weightAverage([{ date: '2026-12-31', kg: '74,5' }, { date: '2027-01-01', kg: '75' }], '2027-01-01'), 74.75);
+assert.strictEqual(V3.week([], '2026-12-28', NaN).target, 6);
+assert.strictEqual(V3.streak([...week('2026-12-21'), day('1/1/2027', 'Attended')], '2026-12-31', 6), 1);
+assert.strictEqual(V3.strength([{ date: '2026-12-01', exercise_id: 'x', reps: '10', set: '1' }, { date: '2026-12-08', exercise_id: 'x', weight: '40', reps: '8', set: '1' }])[0].first, 40);
+assert.doesNotThrow(() => V3.merge(null, [{ tab: 'constructor', row: { id: 'a' } }]));
+assert.strictEqual(post([{ tab: 'constructor', row: { id: 'a', updatedAt: '1000000000000' } }]).results[0].status, 'rejected');
 console.log('all checks passed');
