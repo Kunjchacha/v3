@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-const VERSION = '7'; // same number as CACHE in sw.js
+const VERSION = '8'; // same number as CACHE in sw.js
 
 // ---- errors are kept (no entry contents) for the report in Settings
 let errors = [];
@@ -404,8 +404,9 @@ function dayDone(date) {
 }
 const handled = (date, e) => local.skip[`${date}|${e.id}`] || setsOn(date, e.day, chosen(e).id).length >= Number(e.sets);
 
-let wasToday;
+let wasToday, fromCalendar;
 function openWorkout(date) {
+  fromCalendar = screen === 'calendar';
   workDate = date; // fixed here, so logging past midnight does not split the workout
   wasToday = date === today();
   routineDay = dayDone(date);
@@ -675,8 +676,10 @@ const screens = {
     const count = main.filter(e => handled(workDate, e)).length;
     const line = weekLine();
     return [pretty(workDate), [
+      workDate < today() ? card(h('h2', null, d?.status ? `Marked ${d.status}` : 'What happened this day?'),
+        h('div', { class: 'choices' }, V3.STATUSES.map(s => button(s, async () => { await markDay({ status: s, status_source: 'manual' }); render(); toast(`${pretty(workDate)}: ${s}`); }, { 'aria-pressed': String(d?.status === s) })))) : null,
       main.length ? h('div', { class: 'progress' }, h('small', null, count === main.length ? 'All exercises done' : `${count} of ${main.length} exercises`), bar(count, main.length, 'Workout progress')) : muted('No exercises for this day'),
-      resting(d) ? muted(`Marked ${d.status}. Ticking a set keeps that; change it under Day options.`) : null,
+      resting(d) && workDate === today() ? muted(`Marked ${d.status}. Ticking a set keeps that; change it under Day options.`) : null,
       muted(`${weekdayName(routineDay)} · ${main.length} exercises${list.length > main.length ? ` + ${list.length - main.length} optional` : ''}`),
       ...cards(main),
       list.length > main.length ? fold('optional', {}, `Optional exercises (${list.length - main.length})`, ...cards(list.filter(e => e.optional))) : null,
@@ -919,7 +922,7 @@ function render() {
   $('title').textContent = title;
   const inner = ['workout', 'diet', 'content', 'summary', 'routine'].includes(screen);
   $('back').hidden = !inner;
-  $('back').textContent = screen === 'routine' ? '‹ Back' : '‹ Home';
+  $('back').textContent = screen === 'routine' ? '‹ Back' : screen === 'workout' && fromCalendar ? '‹ Calendar' : '‹ Home';
   $('main').replaceChildren(...children.filter(Boolean));
   $('tabs').hidden = screen === 'setup';
   $('tabs').replaceChildren(...[['home', 'Home'], ['calendar', 'Calendar'], ['dashboard', 'Dashboard'], ['settings', 'Settings']].map(([id, label]) =>
@@ -936,7 +939,7 @@ document.addEventListener('click', e => {
   tapped = { what, at: e.timeStamp };
 }, true);
 addEventListener('touchstart', () => {}, { passive: true }); // iOS shows :active only with a touch listener
-$('back').onclick = () => { screen = screen === 'routine' ? cameFrom : 'home'; render(); scrollTo(0, 0); };
+$('back').onclick = () => { screen = screen === 'routine' ? cameFrom : screen === 'workout' && fromCalendar ? 'calendar' : 'home'; render(); scrollTo(0, 0); };
 addEventListener('online', () => sync());
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
