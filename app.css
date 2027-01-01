@@ -1,10 +1,12 @@
 @font-face{font-family:Archivo;src:url(archivo.woff) format('woff');font-weight:900;font-stretch:125%;font-display:swap}
 :root{--visit:#A8CC2C;--miss:#C23B35;--excused:#5C7FD8;--off:#4A515E;--blank:#232830;--bg:#0B0D10;--card:#15181D;--text:#F2F4F7;--muted:#9AA3AF;--line:#737B89;--volt:#D7FF3A;
---t1:12px;--t2:14px;--t3:16px;--t4:20px;--t5:24px;--t6:32px;--t7:48px;
+--u:clamp(.9px,calc(1rem / 16),1.5px);
+--t1:calc(var(--u)*12);--t2:calc(var(--u)*14);--t3:calc(var(--u)*16);--t4:calc(var(--u)*20);--t5:calc(var(--u)*24);--t6:calc(var(--u)*32);--t7:calc(var(--u)*48);
 --s1:4px;--s2:8px;--s3:16px;--s4:24px;--s5:32px;
 --r1:8px;--r2:16px;--r3:24px;
 --glass:rgb(255 255 255/.055);--edge:rgb(255 255 255/.1);--float:rgb(24 28 34/.62);--blur:blur(24px) saturate(1.6)}
 /* ambient light: still, so it costs no battery */
+@supports (font:-apple-system-body){html{font:-apple-system-body}:root{--u:clamp(.9px,calc(1rem / 17),1.5px)}} /* iPhone's default body size is 17 */
 html{background:var(--bg);scroll-padding:112px 0 176px}
 h1:focus{outline:none}
 ::placeholder{color:var(--muted)}
@@ -14,19 +16,19 @@ radial-gradient(80% 45% at 0% 45%,rgb(92 127 216/.16),transparent 70%),
 radial-gradient(90% 45% at 90% 100%,rgb(168 204 44/.09),transparent 70%)}
 *{box-sizing:border-box}
 html{-webkit-tap-highlight-color:transparent;-webkit-text-size-adjust:100%;overscroll-behavior:none}
-body{margin:0;color:var(--text);font:var(--t3)/24px -apple-system,system-ui,sans-serif;padding:max(var(--s3),env(safe-area-inset-top)) var(--s3) calc(96px + env(safe-area-inset-bottom))}
+body{margin:0;color:var(--text);font:var(--t3)/calc(var(--u)*24) -apple-system,system-ui,sans-serif;padding:max(var(--s3),env(safe-area-inset-top)) var(--s3) calc(96px + env(safe-area-inset-bottom))}
 h1,.big{font-family:Archivo,-apple-system,system-ui,sans-serif;font-weight:900;font-stretch:125%;margin:0;font-variant-numeric:tabular-nums}
-h1{font-size:var(--t6);line-height:40px;text-wrap:balance}
-h2{font-size:var(--t4);line-height:24px;margin:0}
-.big{font-size:var(--t5);line-height:32px}
+h1{font-size:var(--t6);line-height:calc(var(--u)*40);text-wrap:balance}
+h2{font-size:var(--t4);line-height:calc(var(--u)*24);margin:0}
+.big{font-size:var(--t5);line-height:calc(var(--u)*32)}
 p{margin:0;text-wrap:pretty}
 header{margin-bottom:var(--s3)}
 main{display:flex;flex-direction:column;gap:var(--s3);max-width:520px;margin:0 auto}
-.muted,header p,small{color:var(--muted);font-size:var(--t2);line-height:20px}
+.muted,header p,small{color:var(--muted);font-size:var(--t2);line-height:calc(var(--u)*20)}
 .card{background:var(--glass);border:1px solid var(--edge);box-shadow:inset 0 1px 0 rgb(255 255 255/.06),0 8px 24px rgb(0 0 0/.24);border-radius:var(--r3);padding:var(--s3);display:flex;flex-direction:column;gap:var(--s2)}
 .row{display:flex;gap:var(--s2);align-items:center}
 .row>.grow{flex:1;min-width:0}
-button,input,select{font:inherit;font-size:var(--t3);color:inherit;min-height:48px;border-radius:var(--r2);border:1px solid var(--line);background:var(--glass);padding:0 var(--s3)}
+button,input,select{font:inherit;font-size:max(16px,var(--t3));color:inherit;min-height:48px;border-radius:var(--r2);border:1px solid var(--line);background:var(--glass);padding:0 var(--s3)}
 button{touch-action:manipulation;user-select:none;-webkit-user-select:none;cursor:pointer;transition:transform .1s ease-out}
 button:active{transform:scale(.96)}
 input,select{width:100%;min-width:0}
@@ -49,7 +51,7 @@ label input,label select{color:var(--text)}
 .visit{background:var(--visit);color:var(--bg)}.miss{background:var(--miss)}.excused{background:var(--excused);color:var(--bg)}.off{background:var(--off)}
 .strip button.visit,.grid button.visit{border-color:var(--visit)}.grid button.blank,.strip button.blank{border-style:dashed}.grid button:disabled{border-color:transparent;opacity:.35}
 button.miss::after{content:'×'}button.excused::after{content:'–'}.strip button.miss::after,.strip button.excused::after,.grid button.miss::after,.grid button.excused::after{font-size:var(--t1);line-height:1}
-.marks{font-size:var(--t1);line-height:16px;letter-spacing:1px;min-height:16px}
+.marks{font-size:var(--t1);line-height:calc(var(--u)*16);letter-spacing:1px;min-height:16px}
 .sets{display:grid;gap:var(--s2)}
 .units small{text-align:center}
 .set,.units{display:grid;grid-template-columns:24px repeat(var(--n),1fr) 56px;gap:var(--s2);align-items:center}
@@ -58,14 +60,14 @@ button.miss::after{content:'×'}button.excused::after{content:'–'}.strip butto
 #tabs,#rest,.progress{background:var(--float);-webkit-backdrop-filter:var(--blur);backdrop-filter:var(--blur)}
 #tabs,#rest,#toast{box-shadow:0 16px 32px rgb(0 0 0/.4),inset 0 1px 0 rgb(255 255 255/.08)}
 #tabs,#rest{border:1px solid var(--edge)}
-#tabs button{flex:1;padding:var(--s1) 0;border:0;font-size:var(--t1);line-height:16px;display:flex;flex-direction:column;align-items:center;gap:2px}
+#tabs button{flex:1;padding:var(--s1) 0;border:0;font-size:min(var(--t1),14px);line-height:calc(var(--u)*16);display:flex;flex-direction:column;align-items:center;gap:2px}
 #tabs svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 #toast{position:fixed;left:var(--s3);right:var(--s3);top:max(var(--s2),env(safe-area-inset-top));z-index:5;background:var(--volt);color:var(--bg);font-weight:700;border-radius:var(--r2);padding:var(--s3);display:flex;align-items:center;gap:var(--s2)}
 #toast button{background:var(--bg);color:var(--text);border-color:var(--bg)}
 #toast .grow{flex:1}
 #toast{pointer-events:none}#toast button{pointer-events:auto}
 .chart{width:100%;height:auto;display:block}
-.chart text{fill:var(--muted);font-size:var(--t1)}
+.chart text{fill:var(--muted);font-size:12px}
 .chart .bar{fill:var(--volt)}
 .chart .goal{stroke:var(--text);stroke-width:2}
 .chart .trace{fill:none;stroke:var(--volt);stroke-width:2}
@@ -129,16 +131,35 @@ details.card>summary,label.row{min-height:48px}
 @starting-style{#toast{opacity:0;translate:0 -8px}#rest{opacity:0;translate:0 8px}}
 }
 /* the home hero runs edge to edge and up under the status bar */
-body.home h1{font-size:var(--t4);line-height:24px}
+body.home h1{font-size:var(--t4);line-height:calc(var(--u)*24)}
 .hero{position:relative;margin:0 calc(50% - 50vw);padding:var(--s2) max(var(--s3),calc(50vw - 260px)) var(--s5);display:flex;flex-direction:column;gap:var(--s3)}
 .hero::before{content:'';position:absolute;z-index:-1;inset:-200px 0 0;pointer-events:none;border-bottom:1px solid var(--edge);background:
 radial-gradient(70% 45% at 85% 55%,rgb(215 255 58/.22),transparent 70%),
 radial-gradient(70% 50% at 10% 80%,rgb(92 127 216/.2),transparent 70%),
 linear-gradient(180deg,transparent 40%,rgb(255 255 255/.06))}
-.hero .big{font-size:var(--t7);line-height:56px;white-space:nowrap}
-.hero .row{align-items:flex-end;gap:var(--s3)}
+.hero .big{font-size:var(--t7);line-height:calc(var(--u)*56);white-space:nowrap}
+.hero .row{flex-wrap:wrap;align-items:flex-end;gap:var(--s3)}
 .stack{display:flex;flex-direction:column-reverse;align-items:center;gap:var(--s1);width:min(128px,30vw);flex:none;padding-bottom:var(--s1)}
 .stack span{height:12px;border-radius:var(--s1);background:var(--glass);border:1px solid var(--edge)}
 .stack span.on{background:var(--volt);border-color:var(--volt);box-shadow:0 0 16px rgb(215 255 58/.4)}
 @media (prefers-reduced-transparency:reduce){#tabs,#rest,.progress{background:var(--card);-webkit-backdrop-filter:none;backdrop-filter:none}}
 .card:has(>.strip,>.grid){padding-left:var(--s1);padding-right:var(--s1)}
+/* the countdown is read from the bench */
+#rest{flex-wrap:wrap}
+#restLeft:not(:empty){font:900 var(--t6)/calc(var(--u)*32) Archivo,-apple-system,system-ui,sans-serif;font-stretch:125%}
+#restLeft:not(:empty)::before{content:'Rest';display:block;font:var(--t2)/calc(var(--u)*16) -apple-system,system-ui,sans-serif;color:var(--muted)}
+/* calmer Home below the hero, so the hero leads */
+.tiles button{min-height:112px}
+.tiles .ring{width:40px;height:40px}
+.strip button{min-height:48px}
+.strip button.visit{background:rgb(168 204 44/.22);color:var(--text)}
+.strip button.miss{background:rgb(194 59 53/.28)}
+.strip button.excused{background:rgb(92 127 216/.28);color:var(--text)}
+.strip button.off{background:rgb(74 81 94/.45)}
+.strip button.miss{border-color:var(--miss)}.strip button.excused{border-color:var(--excused)}.strip button.off{border-color:var(--off)}
+.strip button[aria-current=date]{border-color:var(--text)}
+/* at large text the stack drops below the number, and tile words stay whole */
+.hero .row>.grow{min-width:max-content}
+.tiles strong,.tiles small{font-size:min(var(--t3),18px);overflow-wrap:normal}
+.tiles small{font-size:min(var(--t2),16px)}
+.strip button::after,.grid button::after{top:auto;bottom:2px}

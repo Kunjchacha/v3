@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-const VERSION = '10'; // same number as CACHE in sw.js
+const VERSION = '11'; // same number as CACHE in sw.js
 
 // ---- errors are kept (no entry contents) for the report in Settings
 let errors = [];
@@ -264,7 +264,7 @@ function drawRest() {
   awake(!gone && left > 0);
   document.body.classList.toggle('timing', !gone);
   if (gone) { clearInterval(drawRest.timer); drawRest.timer = null; return; }
-  $('restLeft').textContent = left > 0 ? `Rest ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : '';
+  $('restLeft').textContent = left > 0 ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : '';
   const over = left > 0 ? '' : 'Rest over. Next set.';
   if ($('restOver').textContent !== over) { $('restOver').textContent = over; if (over) navigator.vibrate?.(200); }
 }
