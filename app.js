@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-const VERSION = '11'; // same number as CACHE in sw.js
+const VERSION = '12'; // same number as CACHE in sw.js
 
 // ---- errors are kept (no entry contents) for the report in Settings
 let errors = [];
@@ -135,6 +135,10 @@ function h(tag, props, ...children) {
 }
 const button = (label, onclick, props) => h('button', { type: 'button', onclick, ...props }, label);
 const card = (...children) => h('div', { class: 'card' }, ...children);
+// the one thing that leads a screen
+const lead = (label, value, ...more) => h('div', { class: 'card lime' }, h('small', null, label), h('p', { class: 'big' }, value), ...more);
+// what one tap on minus or plus changes
+const stepFor = (ex, f) => ({ weight: Number(ex.step) || 2.5, assistance: Number(ex.step) || 2.5, reps: 1, seconds: 5, steps: 500, minutes: 1 })[f];
 const muted = text => h('p', { class: 'muted' }, text);
 
 function ring(done, total) {
@@ -143,7 +147,7 @@ function ring(done, total) {
   svg.setAttribute('viewBox', '0 0 64 64');
   svg.setAttribute('class', 'ring');
   svg.setAttribute('aria-hidden', 'true');
-  const n = Math.max(1, total), length = 2 * Math.PI * 27, gap = n > 1 ? 4 : 0;
+  const n = Math.max(1, total), length = 2 * Math.PI * 27, gap = n > 1 ? Math.min(4, length / n / 3) : 0;
   for (let i = 0; i < n; i++) {
     const c = document.createElementNS(ns, 'circle');
     Object.entries({ cx: 32, cy: 32, r: 27, class: i < done ? 'on' : '', 'stroke-dasharray': `${length / n - gap} ${length}`, 'stroke-dashoffset': -i * length / n }).forEach(([k, v]) => c.setAttribute(k, v));
@@ -330,6 +334,7 @@ function exerciseCard(ex) {
   if (local.skip[skipKey]) return h('div', { class: 'card', 'data-id': skipKey }, head, muted('Skipped today'));
 
   const lines = [];
+  let current = false;
   for (let n = 1; n <= Number(ex.sets); n++) {
     const id = `${workDate}|${ex.day}|${pick.id}|${n}`;
     const saved = find('Sets', id);
@@ -338,17 +343,33 @@ function exerciseCard(ex) {
     const above = find('Sets', `${workDate}|${ex.day}|${pick.id}|${n - 1}`);
     const carried = f => (f === 'weight' || f === 'assistance') && above && above[f] !== last?.[n - 2]?.[f] ? above[f] : before?.[f];
     const values = drafts[id] = Object.fromEntries(fields.map(f => [f, (saved ? saved[f] : local.drafts[id]?.[f] ?? carried(f)) || '']));
-    lines.push(h('div', { class: saved || local.drafts[id] ? 'set' : 'set copied' },
-      h('small', null, String(n)),
-      fields.map(f => h('input', { inputmode: f === 'weight' || f === 'assistance' ? 'decimal' : 'numeric', value: values[f], placeholder: unit[f], 'aria-label': `${pick.name} set ${n} ${unit[f]}`,
-        onfocus: e => e.target.select(),
-        oninput: e => { e.target.closest('.set').classList.remove('copied'); values[f] = (f === 'steps' ? e.target.value.replace(/,(?=\d{3}\b)/g, '') : e.target.value).trim().replace(',', '.'); if (!saved) { local.drafts[id] = values; put('local', local); } },
-        onchange: e => {
-          if (!saved) return;
-          if (amount(values[f])) { e.target.defaultValue = e.target.value; save('Sets', id, { ...values }); }
-          else { values[f] = e.target.value = find('Sets', id)[f]; toast('Enter a number'); }
-        } })),
-      button('✓', () => saved ? untick(id) : tick(ex, pick, [n], fields), { 'aria-pressed': String(!!saved), 'aria-label': `${pick.name} set ${n} done` })));
+    const inputs = fields.map(f => h('input', { inputmode: f === 'weight' || f === 'assistance' ? 'decimal' : 'numeric', value: values[f], placeholder: unit[f], 'aria-label': `${pick.name} set ${n} ${unit[f]}`,
+      onfocus: e => e.target.select(),
+      oninput: e => { e.target.closest('.set').classList.remove('copied'); values[f] = (f === 'steps' ? e.target.value.replace(/,(?=\d{3}\b)/g, '') : e.target.value).trim().replace(',', '.'); if (!saved) { local.drafts[id] = values; put('local', local); } },
+      onchange: e => {
+        if (!saved) return;
+        if (amount(values[f])) { e.target.defaultValue = e.target.value; save('Sets', id, { ...values }); }
+        else { values[f] = e.target.value = find('Sets', id)[f]; toast('Enter a number'); }
+      } }));
+    const kind = saved || local.drafts[id] ? 'set' : 'set copied';
+    const done = () => saved ? untick(id) : tick(ex, pick, [n], fields);
+    const props = { 'aria-pressed': String(!!saved), 'aria-label': `${pick.name} set ${n} done` };
+    if (!saved && !current) {
+      current = true;
+      const nudge = (f, input, by) => {
+        const next = String(Math.min(100000, Math.max(0, Math.round(((Number(values[f]) || 0) + by) * 100) / 100)));
+        values[f] = input.value = input.defaultValue = next;
+        input.closest('.set').classList.remove('copied');
+        local.drafts[id] = values;
+        put('local', local);
+      };
+      lines.push(h('div', { class: `${kind} now` },
+        fields.map((f, k) => h('div', { class: 'step' }, h('small', null, unit[f].replace('assist ', '')),
+          button('−', () => nudge(f, inputs[k], -stepFor(ex, f)), { 'aria-label': `Less ${unit[f]}, ${pick.name} set ${n}` }),
+          inputs[k],
+          button('+', () => nudge(f, inputs[k], stepFor(ex, f)), { 'aria-label': `More ${unit[f]}, ${pick.name} set ${n}` }))),
+        button(`Done set ${n}`, done, { ...props, class: 'primary' })));
+    } else lines.push(h('div', { class: kind }, h('small', null, String(n)), inputs, button('✓', done, props)));
     lines.at(-1).style.setProperty('--n', fields.length);
   }
   const units = h('div', { class: 'units' }, h('small'), fields.map(f => h('small', null, unit[f])), h('small'));
@@ -360,7 +381,7 @@ function exerciseCard(ex) {
   const body = [
     note,
     last ? h('p', { class: 'last' }, `Last: ${V3.summary(last, type)} · ${pretty(last[0].date)}`) : null,
-    h('div', { class: 'sets' }, units, lines)];
+    h('div', { class: 'sets' }, lines[0].classList.contains('now') ? [lines[0], lines.length > 1 && units, ...lines.slice(1)] : [units, ...lines])];
   if (missing.length) return h('div', { class: 'card', 'data-id': skipKey }, head, ...body, button('Tick all sets', () => tick(ex, pick, missing, fields)));
   return fold(`${workDate}|${ex.id}`, { class: 'card finished' },
     [h('strong', null, `✓ ${pick.name}`), h('small', null, `${done.length} sets done · ${verdict(workDate, ex.day, pick.id, type, ex.reps_range, ex.step)}`)], head, ...body);
@@ -480,8 +501,8 @@ function weekCard(now) {
   const streak = V3.streak(data.Days, now, target());
   const dots = h('div', { class: 'dots', role: 'img', 'aria-label': `${w.visits} of ${w.target} visits` },
     Array.from({ length: Math.max(w.target, w.visits) }, (_, i) => h('span', { class: i < w.visits ? 'on' : '' })));
-  return card(
-    h('div', { class: 'row' }, h('div', { class: 'grow' }, h('p', { class: 'big' }, `${w.visits} of ${w.target}`), h('small', null, 'visits this week')),
+  return h('div', { class: 'card lime' },
+    h('div', { class: 'row' }, h('div', { class: 'grow' }, h('small', null, 'Visits this week'), h('p', { class: 'big' }, `${w.visits} of ${w.target}`)),
       streak ? h('span', { class: 'tag' }, `${streak}-week streak`) : null),
     dots,
     muted(!w.target ? 'No target this week' : left ? `${left} ${left === 1 ? 'visit' : 'visits'} to go` : 'Week target met'));
@@ -657,10 +678,10 @@ const screens = {
     const next = rest || !list.length ? null
       : button(finished ? 'View today’s workout' : exDone || worked(now) ? `Resume workout · ${exDone} of ${list.length}` : `Start ${weekdayName(routine)} workout`, () => openWorkout(now), { class: finished ? 'wide' : 'primary wide' });
     return [pretty(now), [
-      h('section', { class: 'hero' },
+      h('section', { class: 'card lime hero' },
         h('div', { class: 'row' },
-          h('div', { class: 'grow' }, h('p', { class: 'big' }, `${week.visits} of ${week.target}`),
-            muted(`${week.target ? 'visits this week' : 'visits · no target this week'}${streak ? ` · ${streak}-week streak` : ''}`)),
+          h('div', { class: 'grow' }, h('small', null, week.target ? 'Visits this week' : 'Visits, no target this week'), h('p', { class: 'big' }, `${week.visits} of ${week.target}`),
+            streak ? muted(`${streak}-week streak`) : null),
           h('div', { class: 'stack', role: 'img', 'aria-label': `${week.visits} of ${week.target} visits` },
             Array.from({ length: slabs }, (_, i) => { const slab = h('span', { class: i < week.visits ? 'on' : '' }); slab.style.width = `${100 - 48 * i / Math.max(1, slabs - 1)}%`; return slab; }))),
         h('p', { class: 'lead' }, left.length ? `Left today: ${left.join(' · ')}` : 'All done for today', rest ? ` (marked ${day.status})` : !list.length ? ' (rest day)' : ''),
@@ -688,9 +709,9 @@ const screens = {
     const count = main.filter(e => handled(workDate, e)).length;
     const line = weekLine();
     return [pretty(workDate), [
-      workDate < today() ? card(h('h2', null, d?.status ? `Marked ${d.status}` : 'What happened this day?'),
+      workDate < today() ? h('div', { class: 'card lime' }, h('h2', null, d?.status ? `Marked ${d.status}` : 'What happened this day?'),
         h('div', { class: 'choices' }, V3.STATUSES.map(s => button(s, async () => { await markDay({ status: s, status_source: 'manual' }); render(); }, { class: d?.status === s && dayClass(d), 'aria-pressed': String(d?.status === s) })))) : null,
-      main.length ? h('div', { class: 'progress' }, h('small', null, count === main.length ? 'All exercises done' : `${count} of ${main.length} exercises`), bar(count, main.length, 'Workout progress')) : muted('No exercises for this day'),
+      main.length ? h('div', { class: workDate < today() ? 'progress' : 'progress lime' }, h('small', null, count === main.length ? 'All exercises done' : 'Exercises done'), h('p', { class: 'big' }, `${count} of ${main.length}`), bar(count, main.length, 'Workout progress')) : muted('No exercises for this day'),
       resting(d) && workDate === today() ? muted(`Marked ${d.status}. Ticking a set keeps that; change it under Day options.`) : null,
       list.length ? muted(`${weekdayName(routineDay)} · ${main.length} exercises${list.length > main.length ? ` + ${list.length - main.length} optional` : ''}`) : null,
       ...cards(main),
@@ -757,8 +778,8 @@ const screens = {
     const inMonth = rows('Days').filter(d => d.date.slice(0, 7) === month.slice(0, 7));
     const visits = inMonth.filter(V3.isVisit).length, lazy = inMonth.filter(d => d.status === 'Lazy').length;
     return [pretty(month, { month: 'long', year: 'numeric' }), [
+      lead(`Visits in ${pretty(month, { month: 'long' })}`, String(visits), muted(`${lazy} lazy`)),
       h('div', { class: 'row' }, button('‹ Earlier', () => shift(-1)), h('span', { class: 'grow' }), button('Later ›', () => shift(1))),
-      h('p', { class: 'lead' }, `${visits} ${visits === 1 ? 'visit' : 'visits'} · ${lazy} lazy`),
       card(h('div', { class: 'grid' }, ['M', 'T', 'W', 'T', 'F', 'S', 'S'].map(x => h('small', null, x)), cells)),
       legend(),
       muted('W workout, D diet day done, C content done. Tap a day to view or fill it in.'),
@@ -792,7 +813,7 @@ const screens = {
       h('label', { class: 'row' }, keep, 'Save for one-tap repeats'), h('button', { class: 'primary' }, 'Add meal'));
     return ['Diet', [
       h('label', null, 'Day', h('input', { type: 'date', value: foodDate, max: today(), onchange: e => { if (e.target.value && e.target.value <= today()) { foodDate = e.target.value; e.target.blur(); render(); } } })),
-      card(h('p', { class: 'big' }, `${Math.round(sum.protein)} / ${goal('protein')} g`), muted('protein'), bar(sum.protein, goal('protein'), 'Protein against target'),
+      lead('Protein', `${Math.round(sum.protein)} of ${goal('protein')} g`, bar(sum.protein, goal('protein'), 'Protein against target'),
         muted(`${Math.round(sum.kcal)} of ${goal('kcal')} kcal`), bar(sum.kcal, goal('kcal'), 'Calories against target'),
         button(closed ? 'Day done ✓' : 'Day done', async () => { await save('FoodDays', foodDate, { date: foodDate, done: closed ? '' : '1' }); render(); }, { 'aria-pressed': String(closed) })),
       meals.length ? card(...meals.map(m => h('div', { class: 'row' }, h('div', { class: 'grow' }, h('p', null, m.name), h('small', null, `${m.qty} ${m.unit} · ${m.kcal} kcal · ${m.protein_g} g`)),
@@ -819,6 +840,7 @@ const screens = {
     const group = (title, list) => list.length ? card(h('h2', null, title), ...list.map(line)) : null;
     const open = all.filter(t => !t.done_date && t.date <= now);
     return ['Content', [
+      lead('Tasks left today', String(open.length)),
       group('To do', open) || card(muted('Nothing to do today')),
       h('form', { class: 'card', onsubmit: async e => {
         e.preventDefault();
@@ -864,8 +886,8 @@ const screens = {
         h('p', { class: 'big' }, cost.each != null ? `₹${Math.round(cost.each)} a visit` : 'No visits yet'),
         bar(cost.visits, cost.goal, 'Visits towards ₹100 each'),
         muted(cost.toGo ? `${cost.visits} of ${cost.goal} visits to reach ₹100 each` : `${cost.visits} visits. ₹100 beaten`),
-        days != null && cost.toGo && Math.ceil(cost.toGo / Math.max(1, Math.ceil(days / 7))) <= target() ? muted(`About ${Math.ceil(cost.toGo / Math.max(1, Math.ceil(days / 7)))} visits a week gets you there`) : null,
-        days != null ? muted(`${days} days left, to ${pretty(cost.end, { day: 'numeric', month: 'short', year: 'numeric' })}`) : muted('Membership has ended')) : null,
+        days != null && cost.toGo && Math.ceil(cost.toGo / Math.max(1, Math.ceil(days / 7))) <= target() ? muted(`About ${Math.ceil(cost.toGo / Math.max(1, Math.ceil(days / 7)))} ${Math.ceil(cost.toGo / Math.max(1, Math.ceil(days / 7))) === 1 ? 'visit' : 'visits'} a week gets you there`) : null,
+        days != null ? muted(`${days} ${days === 1 ? 'day' : 'days'} left, to ${pretty(cost.end, { day: 'numeric', month: 'short', year: 'numeric' })}`) : muted('Membership has ended')) : null,
       h('div', { class: 'stats' },
         stat('This month', String(rows('Days').filter(d => V3.isVisit(d) && d.date.slice(0, 7) === now.slice(0, 7)).length), 'visits'),
         stat('Weight', average ? average.toFixed(1) : '—', 'kg, 7-day'),
@@ -873,7 +895,7 @@ const screens = {
       card(h('h2', null, 'Consistency'),
         tracked >= 4 ? muted(`${average4(1).toFixed(1)} visits a week over the last 4 full weeks${tracked >= 8 ? `, ${average4(5).toFixed(1)} in the 4 before` : ''}`) : muted('A 4-week average appears after 4 full weeks'),
         ...barChart('Visits each week', weeks.map(w => { const v = V3.week(data.Days, w, target()); return { label: label(w), value: v.visits, goal: firstDay && firstDay <= V3.addDays(w, 6) ? v.target : 0 }; })).childNodes,
-        h('small', null, `${rows('Days').filter(V3.isVisit).length} visits in all · bars are labelled by week start · white line is the target`)),
+        h('small', null, `${rows('Days').filter(V3.isVisit).length} visits in all · bars are labelled by week start · the line is the target`)),
       picked ? lineChart(`${picked.measure === 'assistance' ? 'Least assistance' : 'Best set'}: ${names.get(picked.id) || picked.id}`, picked.points.map(p => ({ ...p, label: label(p.date) })), unit[picked.measure]) : null,
       picked ? card(h('h2', null, 'Strength'), ...recent.slice(0, 5).map(row), recent.length > 5 ? fold('lifts', {}, `All exercises (${recent.length})`, ...recent.slice(5).map(row)) : null)
         : card(h('h2', null, 'Strength'), muted('Appears after your first logged workout')),
