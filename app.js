@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-const VERSION = '8'; // same number as CACHE in sw.js
+const VERSION = '9'; // same number as CACHE in sw.js
 
 // ---- errors are kept (no entry contents) for the report in Settings
 let errors = [];
@@ -471,19 +471,17 @@ const round1 = n => String(Math.round(n * 10) / 10);
 const resting = d => !!d?.status && d.status !== 'Attended';
 const weekdayName = day => ({ Sun: 'Sunday', Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday', Sat: 'Saturday' })[day];
 
-function weekCard(now, withCost = true) {
+function weekCard(now) {
   const w = V3.week(data.Days, V3.monday(now), target());
   const left = Math.max(0, w.target - w.visits);
   const streak = V3.streak(data.Days, now, target());
-  const cost = V3.cost(data.Memberships, data.Days);
   const dots = h('div', { class: 'dots', role: 'img', 'aria-label': `${w.visits} of ${w.target} visits` },
     Array.from({ length: Math.max(w.target, w.visits) }, (_, i) => h('span', { class: i < w.visits ? 'on' : '' })));
   return card(
     h('div', { class: 'row' }, h('div', { class: 'grow' }, h('p', { class: 'big' }, `${w.visits} of ${w.target}`), h('small', null, 'visits this week')),
       streak ? h('span', { class: 'tag' }, `${streak}-week streak`) : null),
     dots,
-    muted(!w.target ? 'No target this week' : left ? `${left} ${left === 1 ? 'visit' : 'visits'} to go` : 'Week target met'),
-    withCost && cost && cost.each != null ? muted(cost.toGo ? `₹${Math.round(cost.each)} a visit · ${cost.toGo} more to reach ₹100` : `₹${Math.round(cost.each)} a visit · you beat ₹100`) : null);
+    muted(!w.target ? 'No target this week' : left ? `${left} ${left === 1 ? 'visit' : 'visits'} to go` : 'Week target met'));
 }
 
 function openDiet(date) {
@@ -645,22 +643,31 @@ const screens = {
       if (!(Number(value) >= 30 && Number(value) <= 250)) return;
       kg.defaultValue = kg.value; await save('Weight', now, { date: now, kg: value }); toast('Weight saved');
     };
+    const week = V3.week(data.Days, V3.monday(now), target());
+    const streak = V3.streak(data.Days, now, target());
+    const cost = V3.cost(data.Memberships, data.Days);
+    const slabs = Math.max(week.target, week.visits);
     const strip = h('div', { class: 'strip' }, [-6, -5, -4, -3, -2, -1, 0].map(n => V3.addDays(now, n)).map(d => dayCell(d, `${V3.dayName(d)[0]} ${V3.parse(d).getDate()}`, () => openWorkout(d))));
     strip.childNodes.forEach((cell, n) => { const d = V3.addDays(now, n - 6); if (!find('Days', d)?.status) cell.classList.add('blank'); });
     const next = rest || !list.length ? null
       : button(finished ? 'View today’s workout' : exDone || worked(now) ? `Resume workout · ${exDone} of ${list.length}` : `Start ${weekdayName(routine)} workout`, () => openWorkout(now), { class: finished ? 'wide' : 'primary wide' });
     return [pretty(now), [
-      strip,
+      h('section', { class: 'hero' },
+        h('div', { class: 'row' },
+          h('div', { class: 'grow' }, h('p', { class: 'big' }, `${week.visits} of ${week.target}`),
+            muted(`visits this week${streak ? ` · ${streak}-week streak` : ''}`)),
+          h('div', { class: 'stack', role: 'img', 'aria-label': `${week.visits} of ${week.target} visits` },
+            Array.from({ length: slabs }, (_, i) => { const slab = h('span', { class: i < week.visits ? 'on' : '' }); slab.style.width = `${100 - 48 * i / Math.max(1, slabs - 1)}%`; return slab; }))),
+        h('p', { class: 'lead' }, left.length ? `Left today: ${left.join(' · ')}` : 'All done for today', rest ? ` (marked ${day.status})` : !list.length ? ' (rest day)' : ''),
+        next),
       blank ? card(h('h2', null, `What happened on ${pretty(blank)}?`),
         h('div', { class: 'choices' }, (V3.dayName(blank) === 'Sun' ? ['Weekly Off', 'Attended', 'Lazy'] : ['Attended', 'Lazy', 'Weekly Off']).map(s => button(s, () => answer(s)))),
         h('select', { 'aria-label': 'Day status', onchange: e => { if (e.target.value) { e.target.blur(); answer(e.target.value); } } }, ['', ...V3.STATUSES].map(s => h('option', { value: s }, s || 'Something else…')))) : null,
-      h('p', { class: 'lead' }, left.length ? `Left today: ${left.join(' · ')}` : 'All done for today', rest ? ` (marked ${day.status})` : !list.length ? ' (rest day)' : ''),
-      next,
       h('div', { class: 'tiles' },
         tile('Workout', rest ? day.status : list.length ? `${exDone} of ${list.length}` : 'Rest day', rest ? 0 : exDone, rest ? 0 : list.length, () => openWorkout(now)),
         tile('Diet', closed ? 'Day done' : `${Math.round(V3.foodTotals(data.Meals, now).protein)} g protein`, closed ? 5 : proteinParts(now), 5, () => openDiet(now)),
         tile('Content', content.total ? `${content.done} of ${content.total}` : 'Nothing due', content.done, content.total, () => { screen = 'content'; render(); scrollTo(0, 0); })),
-      weekCard(now),
+      card(strip, cost && cost.each != null ? muted(cost.toGo ? `₹${Math.round(cost.each)} a visit · ${cost.toGo} more to reach ₹100` : `₹${Math.round(cost.each)} a visit · you beat ₹100`) : null),
       card(h('div', { class: 'row' }, h('div', { class: 'grow' }, kg), button('Save weight', async () => {
         const value = kg.value.trim().replace(',', '.');
         if (!(Number(value) >= 30 && Number(value) <= 250)) return toast('Enter a weight in kg');
@@ -847,7 +854,7 @@ const screens = {
       () => { screens.exercise = l.id; render(); }, { class: 'line', 'aria-pressed': String(l === picked) });
     const days = cost && cost.end >= now ? Math.round((V3.parse(cost.end) - V3.parse(now)) / 864e5) : null;
     return ['Dashboard', [
-      weekCard(now, false),
+      weekCard(now),
       cost ? card(h('h2', null, 'Membership value'),
         h('p', { class: 'big' }, cost.each != null ? `₹${Math.round(cost.each)} a visit` : 'No visits yet'),
         bar(cost.visits, cost.goal, 'Visits towards ₹100 each'),
@@ -920,6 +927,7 @@ function render() {
   if (!setup) screen = 'setup';
   const [title, children] = screens[screen]();
   $('title').textContent = title;
+  document.body.classList.toggle('home', screen === 'home');
   const inner = ['workout', 'diet', 'content', 'summary', 'routine'].includes(screen);
   $('back').hidden = !inner;
   $('back').textContent = screen === 'routine' ? '‹ Back' : screen === 'workout' && fromCalendar ? '‹ Calendar' : '‹ Home';
